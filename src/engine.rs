@@ -8,7 +8,7 @@ use crate::audio::AudioIo;
 use crate::config::RadioConfig;
 use crate::rig::{RigControl, RigError, RigMode, RigctldClient};
 use std::sync::atomic::AtomicBool;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -75,7 +75,8 @@ impl RigHandle {
     }
 
     pub fn set_frequency_hz(&self, frequency_hz: u64) -> Result<(), RigError> {
-        self.request(RigRequestKind::SetFrequency(frequency_hz)).map(|_| ())
+        self.request(RigRequestKind::SetFrequency(frequency_hz))
+            .map(|_| ())
     }
 
     pub fn frequency_hz(&self) -> Result<u64, RigError> {
@@ -103,7 +104,10 @@ impl RigHandle {
     fn request(&self, kind: RigRequestKind) -> Result<RigReply, RigError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.sender
-            .send(RigRequest { kind, reply: reply_tx })
+            .send(RigRequest {
+                kind,
+                reply: reply_tx,
+            })
             .map_err(|_| RigError::ConnectionLost)?;
         reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
@@ -122,7 +126,10 @@ fn run_worker(
     initial_mode: RigMode,
     receiver: mpsc::Receiver<RigRequest>,
 ) {
-    let mut desired = DesiredState { frequency_hz: initial_frequency_hz, mode: initial_mode };
+    let mut desired = DesiredState {
+        frequency_hz: initial_frequency_hz,
+        mode: initial_mode,
+    };
     let mut client: Option<RigctldClient> = None;
     let mut next_connect = Instant::now();
     let reconnect_delay = Duration::from_millis(radio.reconnect_delay_ms);
@@ -137,10 +144,8 @@ fn run_worker(
         match receiver.recv_timeout(WORKER_TICK) {
             Ok(request) => {
                 let reply = answer_request(&mut client, &mut desired, request.kind);
-                let failed_hard = matches!(
-                    reply,
-                    Err(RigError::Io(_)) | Err(RigError::ConnectionLost)
-                );
+                let failed_hard =
+                    matches!(reply, Err(RigError::Io(_)) | Err(RigError::ConnectionLost));
                 if failed_hard {
                     client = None;
                     next_connect = Instant::now() + reconnect_delay;
@@ -153,7 +158,10 @@ fn run_worker(
     }
 }
 
-fn connect_and_apply(radio: &RadioConfig, desired: &DesiredState) -> Result<RigctldClient, RigError> {
+fn connect_and_apply(
+    radio: &RadioConfig,
+    desired: &DesiredState,
+) -> Result<RigctldClient, RigError> {
     let mut client =
         RigctldClient::connect(&radio.network_host, radio.network_port, COMMAND_TIMEOUT)?;
     client.set_frequency_hz(desired.frequency_hz)?;
@@ -288,7 +296,10 @@ mod tests {
         let seen = server.join().unwrap();
         assert!(seen.contains(&"\\set_freq 14074000".to_string()));
         assert!(seen.contains(&"\\set_freq 21074000".to_string()));
-        assert!(seen.iter().any(|command| command.starts_with("\\set_mode PKTUSB")));
+        assert!(
+            seen.iter()
+                .any(|command| command.starts_with("\\set_mode PKTUSB"))
+        );
         assert!(seen.contains(&"\\set_ptt 1".to_string()));
     }
 }

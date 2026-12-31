@@ -95,10 +95,17 @@ fn score_candidate(
         }
         if rule_matches(&rule.id, candidate, worked) {
             score += rule.weight;
-            items.push(ScoreItem { rule_id: rule.id.clone(), delta: rule.weight });
+            items.push(ScoreItem {
+                rule_id: rule.id.clone(),
+                delta: rule.weight,
+            });
         }
     }
-    ScoredCandidate { candidate: candidate.clone(), score, items }
+    ScoredCandidate {
+        candidate: candidate.clone(),
+        score,
+        items,
+    }
 }
 
 fn rule_matches(rule_id: &str, candidate: &DecodeCandidate, worked: &WorkedContext) -> bool {
@@ -137,7 +144,11 @@ mod tests {
     use super::*;
 
     fn candidate(call: &str, grid: &str, snr_db: f32) -> DecodeCandidate {
-        DecodeCandidate { call: call.into(), grid: grid.into(), snr_db }
+        DecodeCandidate {
+            call: call.into(),
+            grid: grid.into(),
+            snr_db,
+        }
     }
 
     #[test]
@@ -150,7 +161,10 @@ mod tests {
         };
         let outcome = evaluate(
             &config,
-            &[candidate("BH1OLD", "OM89", -3.0), candidate("JA1NEW", "PM95", 2.0)],
+            &[
+                candidate("BH1OLD", "OM89", -3.0),
+                candidate("JA1NEW", "PM95", 2.0),
+            ],
             &worked,
         );
         let selected = outcome.selected.expect("a candidate should win");
@@ -180,11 +194,7 @@ mod tests {
             }
         }
         let worked = WorkedContext::default();
-        let outcome = evaluate(
-            &config,
-            &[candidate("JA1ABC", "PM95", 0.0)],
-            &worked,
-        );
+        let outcome = evaluate(&config, &[candidate("JA1ABC", "PM95", 0.0)], &worked);
         let scored = &outcome.ranked[0];
         assert!(!scored.items.iter().any(|item| item.rule_id == "new_call"));
     }
@@ -198,7 +208,10 @@ mod tests {
         let worked = WorkedContext::default();
         let outcome = evaluate(
             &config,
-            &[candidate("AA1AA", "FN31", -5.0), candidate("BB1BB", "FN31", 1.0)],
+            &[
+                candidate("AA1AA", "FN31", -5.0),
+                candidate("BB1BB", "FN31", 1.0),
+            ],
             &worked,
         );
         assert_eq!(outcome.selected.unwrap().candidate.call, "BB1BB");
@@ -217,8 +230,14 @@ mod tests {
             candidate: candidate("JA1ABC", "PM95", 3.0),
             score: 25.0,
             items: vec![
-                ScoreItem { rule_id: "new_call".into(), delta: 20.0 },
-                ScoreItem { rule_id: "positive_snr".into(), delta: 5.0 },
+                ScoreItem {
+                    rule_id: "new_call".into(),
+                    delta: 20.0,
+                },
+                ScoreItem {
+                    rule_id: "positive_snr".into(),
+                    delta: 5.0,
+                },
             ],
         };
         let line = format_decision(&scored);

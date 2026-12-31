@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // This module persists each decoded or transmitted slot into a day-based log and
 // keeps a bounded in-memory buffer for UI inspection and debugging.
 
-
 pub struct RunLog {
     dir: PathBuf,
     keep_days: u32,
@@ -181,7 +180,6 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 // Contacts are stored per day in .adi files, with timestamp conversion and cleanup
 // logic provided here so higher-level code can focus on QSO flow.
 
-
 pub struct QsoRecord {
     pub call: String,
     pub gridsquare: Option<String>,
@@ -284,7 +282,6 @@ fn push_field(out: &mut String, name: &str, value: &str) {
     out.push_str(&format!("<{}:{}>{} ", name, value.len(), value));
 }
 
-
 fn parse_qso_day_from_path(path: &Path) -> Option<u32> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_prefix("qso-")?.strip_suffix(".adi")?;
@@ -299,7 +296,6 @@ fn parse_qso_day_from_path(path: &Path) -> Option<u32> {
 //
 // The set is stored in text files so it survives restarts while still being fast to
 // query during QSO state evaluation and UI labeling.
-
 
 pub struct WorkedLog {
     path: PathBuf,

@@ -88,14 +88,23 @@ pub struct MockRig {
 
 impl MockRig {
     pub fn new(frequency_hz: u64, mode: RigMode) -> Self {
-        Self { frequency_hz, mode, ptt: false, fail_next: false, calls: Vec::new() }
+        Self {
+            frequency_hz,
+            mode,
+            ptt: false,
+            fail_next: false,
+            calls: Vec::new(),
+        }
     }
 
     fn record(&mut self, call: String) -> Result<(), RigError> {
         self.calls.push(call.clone());
         if self.fail_next {
             self.fail_next = false;
-            return Err(RigError::CommandRejected { command: call, code: -1 });
+            return Err(RigError::CommandRejected {
+                command: call,
+                code: -1,
+            });
         }
         Ok(())
     }
@@ -137,11 +146,20 @@ mod tests {
 
     #[test]
     fn mode_tokens_round_trip() {
-        for mode in [RigMode::None, RigMode::Usb, RigMode::Lsb, RigMode::DataUpper, RigMode::DataLower] {
+        for mode in [
+            RigMode::None,
+            RigMode::Usb,
+            RigMode::Lsb,
+            RigMode::DataUpper,
+            RigMode::DataLower,
+        ] {
             let token = mode.as_hamlib_token();
             assert_eq!(RigMode::from_hamlib_token(token), Some(mode));
         }
-        assert_eq!(RigMode::from_hamlib_token("pktusb"), Some(RigMode::DataUpper));
+        assert_eq!(
+            RigMode::from_hamlib_token("pktusb"),
+            Some(RigMode::DataUpper)
+        );
         assert_eq!(RigMode::from_hamlib_token("SOMETHING_ELSE"), None);
     }
 
@@ -195,7 +213,12 @@ impl RigctldClient {
         let writer = stream
             .try_clone()
             .map_err(|error| RigError::Io(error.to_string()))?;
-        Ok(Self { reader: BufReader::new(stream), writer, host: host.into(), port })
+        Ok(Self {
+            reader: BufReader::new(stream),
+            writer,
+            host: host.into(),
+            port,
+        })
     }
 
     pub fn endpoint(&self) -> (&str, u16) {
@@ -219,10 +242,7 @@ impl RigctldClient {
 }
 
 /// Reads one extended reply: zero or more value lines followed by `RPRT <code>`.
-fn read_extended_reply(
-    reader: &mut impl BufRead,
-    command: &str,
-) -> Result<Vec<String>, RigError> {
+fn read_extended_reply(reader: &mut impl BufRead, command: &str) -> Result<Vec<String>, RigError> {
     let mut values = Vec::new();
     for _ in 0..MAX_REPLY_LINES {
         let mut line = String::new();
@@ -237,14 +257,20 @@ fn read_extended_reply(
             return Ok(values);
         }
         if let Some(code_text) = trimmed.strip_prefix(RESPONSE_PREFIX) {
-            let code = code_text.trim().parse::<i32>().map_err(|_| {
-                RigError::UnexpectedReply(trimmed.to_string())
-            })?;
-            return Err(RigError::CommandRejected { command: command.into(), code });
+            let code = code_text
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| RigError::UnexpectedReply(trimmed.to_string()))?;
+            return Err(RigError::CommandRejected {
+                command: command.into(),
+                code,
+            });
         }
         values.push(trimmed.to_string());
     }
-    Err(RigError::UnexpectedReply("reply did not end with RPRT".into()))
+    Err(RigError::UnexpectedReply(
+        "reply did not end with RPRT".into(),
+    ))
 }
 
 impl RigControl for RigctldClient {
@@ -314,18 +340,23 @@ mod rigctld_tests {
         let mut refused = BufReader::new(b"RPRT -8\n".as_slice());
         assert_eq!(
             read_extended_reply(&mut refused, "\\get_mode"),
-            Err(RigError::CommandRejected { command: "\\get_mode".into(), code: -8 })
+            Err(RigError::CommandRejected {
+                command: "\\get_mode".into(),
+                code: -8
+            })
         );
 
         let mut closed = BufReader::new(b"".as_slice());
-        assert_eq!(read_extended_reply(&mut closed, "\\get_freq"), Err(RigError::ConnectionLost));
+        assert_eq!(
+            read_extended_reply(&mut closed, "\\get_freq"),
+            Err(RigError::ConnectionLost)
+        );
     }
 
     #[test]
     fn set_frequency_sends_extended_command() {
         let (host, port, server) = serve_once("RPRT 0\n");
-        let mut client =
-            RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
+        let mut client = RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
         client.set_frequency_hz(14_074_000).unwrap();
         assert_eq!(server.join().unwrap(), "\\set_freq 14074000\n");
     }
@@ -333,8 +364,7 @@ mod rigctld_tests {
     #[test]
     fn get_frequency_reads_hz() {
         let (host, port, server) = serve_once("21074000\nRPRT 0\n");
-        let mut client =
-            RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
+        let mut client = RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
         assert_eq!(client.frequency_hz().unwrap(), 21_074_000);
         assert_eq!(server.join().unwrap(), "\\get_freq\n");
     }
@@ -342,18 +372,19 @@ mod rigctld_tests {
     #[test]
     fn mode_set_and_error_propagation() {
         let (host, port, server) = serve_once("RPRT 0\n");
-        let mut client =
-            RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
+        let mut client = RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
         client.set_mode(RigMode::DataUpper).unwrap();
         assert_eq!(server.join().unwrap(), "\\set_mode PKTUSB 2400\n");
 
         let (host, port, server) = serve_once("RPRT -1\n");
-        let mut client =
-            RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
+        let mut client = RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
         let error = client.set_ptt(true).unwrap_err();
         assert_eq!(
             error,
-            RigError::CommandRejected { command: "\\set_ptt 1".into(), code: -1 }
+            RigError::CommandRejected {
+                command: "\\set_ptt 1".into(),
+                code: -1
+            }
         );
         assert_eq!(server.join().unwrap(), "\\set_ptt 1\n");
     }
@@ -361,8 +392,7 @@ mod rigctld_tests {
     #[test]
     fn unknown_mode_is_reported() {
         let (host, port, server) = serve_once("WEIRD-MODE\n0\nRPRT 0\n");
-        let mut client =
-            RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
+        let mut client = RigctldClient::connect(&host, port, Duration::from_secs(2)).unwrap();
         assert_eq!(
             client.mode(),
             Err(RigError::ModeNotSupported("WEIRD-MODE".into()))
