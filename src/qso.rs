@@ -629,6 +629,16 @@ mod tests {
     }
 
     #[test]
+    fn manual_reply_to_odd_slot_transmits_on_even_slot() {
+        let mut qso = make(false, false, false);
+        qso.start_manual_qso("JA2XYZ".into(), Some("PM95".into()), true, 7);
+        assert_eq!(qso.next_action(true), Action::Receive);
+        assert!(
+            matches!(qso.next_action(false), Action::Transmit { text } if text == "JA2XYZ JA1ABC PM95")
+        );
+    }
+
+    #[test]
     fn manual_cq_ignores_opposite_parity() {
         let mut qso = make(false, false, false);
         qso.start_manual_cq(false, 0);

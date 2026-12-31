@@ -377,8 +377,9 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         Err(_) => break,
                     }
                 };
-                if let Some((call, _old_slot)) = pending.0 {
-                    qso.start_manual_qso(call, pending.2, !parity, index);
+                if let Some((call, rx_slot)) = pending.0 {
+                    let rx_parity = rx_slot % 2 == 1;
+                    qso.start_manual_qso(call, pending.2, rx_parity, rx_slot);
                     sync_qso_to_ui(&state, &qso, &mut last_qso_state);
                     if tx_enabled
                         && remaining >= min_tx_seconds
@@ -603,8 +604,9 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             (pending_reply, desired_cq, grid)
         };
         let mut cq_intent = pending.1;
-        if let Some((call, _old_slot)) = pending.0 {
-            qso.start_manual_qso(call, pending.2, !parity, index);
+        if let Some((call, rx_slot)) = pending.0 {
+            let rx_parity = rx_slot % 2 == 1;
+            qso.start_manual_qso(call, pending.2, rx_parity, rx_slot);
             cq_intent = false;
         }
         let manual_cq_slot_parity = config.behavior.cq_slot == 1;
