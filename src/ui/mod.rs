@@ -6,8 +6,10 @@ pub mod dashboard;
 pub mod feed;
 pub mod log_view;
 pub mod settings;
+pub mod theme;
 
 use crate::config::{Config, UiConfig};
+use crossterm::cursor::Show;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyModifiers, MouseButton,
     MouseEvent, MouseEventKind,
@@ -35,7 +37,7 @@ pub fn t(zh: bool, en: &'static str, zh_text: &'static str) -> &'static str {
     if zh { zh_text } else { en }
 }
 
-const MIN_WIDTH: u16 = 100;
+const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 24;
 const RIG_STEPS_HZ: [u64; 3] = [100, 1_000, 5_000];
 
@@ -113,6 +115,7 @@ pub struct UiState {
     pub my_call: String,
     pub my_grid: String,
     pub dx_call: Option<String>,
+    pub active_tx_slot: usize,
     pub dx_grid: Option<String>,
     pub dx_report: Option<i32>,
     pub dx_rreport: Option<i32>,
@@ -155,6 +158,7 @@ impl UiState {
             my_call,
             my_grid: config.station.grid.clone(),
             dx_call: None,
+            active_tx_slot: 5,
             dx_grid: None,
             dx_report: None,
             dx_rreport: None,
@@ -274,8 +278,21 @@ pub fn run_tui(
         }
     };
     let tick = Duration::from_millis(u64::from(ui_config.refresh_ms.max(30)));
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            Show
+        );
+        previous_hook(info);
+    }));
 
     let result = (|| -> io::Result<()> {
+        let mut force_draw = true;
+        let mut last_bucket = u64::MAX;
         loop {
             if shutdown.load(Ordering::Relaxed) {
                 break Ok(());
@@ -288,18 +305,34 @@ pub fn run_tui(
             if guard.screen == Screen::Logs {
                 guard.logs.refresh(&config.logging.adif_log_dir);
             }
-            let frame = terminal.draw(|ui| draw(ui, &mut guard, &feed, &ui_config, &config));
-            guard.rendered_gen = guard.render_gen;
-            let quit = guard.should_quit;
-            drop(guard);
-            if let Err(error) = frame {
-                break Err(error);
-            }
-            if quit {
-                shutdown.store(true, Ordering::Relaxed);
-                break Ok(());
+            let bucket = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+                / 250;
+            let dirty = force_draw
+                || bucket != last_bucket
+                || guard.render_gen != guard.rendered_gen
+                || guard.screen == Screen::Logs;
+            if dirty {
+                let frame = terminal.draw(|ui| draw(ui, &mut guard, &feed, &ui_config, &config));
+                guard.rendered_gen = guard.render_gen;
+                last_bucket = bucket;
+                force_draw = false;
+                let quit = guard.should_quit;
+                drop(guard);
+                if let Err(error) = frame {
+                    break Err(error);
+                }
+                if quit {
+                    shutdown.store(true, Ordering::Relaxed);
+                    break Ok(());
+                }
+            } else {
+                drop(guard);
             }
             if event::poll(tick)? {
+                force_draw = true;
                 match event::read()? {
                     event::Event::Key(key) => {
                         let mut guard = state.lock().unwrap();
@@ -328,10 +361,9 @@ pub fn run_tui(
         terminal.show_cursor()?;
         Ok(())
     })();
-    match result {
-        Err(error) => Err(error),
-        Ok(()) => restore,
-    }
+    let restore_result = restore;
+    restore_result?;
+    result
 }
 
 fn handle_mouse(state: &mut UiState, mouse: MouseEvent) {
@@ -364,6 +396,10 @@ fn handle_key(
     key: KeyEvent,
 ) {
     state.status_message = None;
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        state.should_quit = true;
+        return;
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         state.should_quit = true;
         return;
@@ -781,8 +817,8 @@ fn draw(
         frame.render_widget(
             Paragraph::new(t(
                 zh,
-                "terminal too small (need >= 100x24)",
-                "终端过小（至少 100x24）",
+                "terminal too small (need >= 60x24)",
+                "终端过小（至少 60x24）",
             )),
             area,
         );
@@ -874,13 +910,14 @@ fn build_toolbar_lines(state: &UiState, width: u16) -> Vec<Line<'static>> {
     let mut spans = Vec::new();
     for (label, screen) in nav {
         let active = state.screen == screen;
+        let theme = theme::global();
         let style = if active {
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
+                .fg(theme.selection_fg)
+                .bg(theme.primary)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Black).bg(Color::Gray)
+            Style::default().fg(theme.muted)
         };
         spans.push(Span::styled(format!(" {} ", label), style));
         spans.push(Span::raw(" "));
@@ -929,7 +966,7 @@ fn build_toolbar_lines(state: &UiState, width: u16) -> Vec<Line<'static>> {
     for label in actions {
         spans.push(Span::styled(
             format!(" {} ", label),
-            Style::default().fg(Color::White).bg(Color::Blue),
+            Style::default().fg(theme::global().muted),
         ));
         spans.push(Span::raw(" "));
     }
@@ -979,7 +1016,7 @@ fn draw_header(
     spans.push(Span::raw(" ".repeat(pad)));
     spans.push(Span::styled(
         right_text,
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::global().muted),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -1298,6 +1335,29 @@ mod tests {
         assert!(!rects_overlap(hits.rx_list, hits.tx_list));
         assert!(hits.qso_panel.width > 0);
         assert!(hits.tx_list.y + hits.tx_list.height <= 24);
+    }
+
+    #[test]
+    fn compact_layouts_render_at_80_and_60_columns() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        for (width, height) in [(80u16, 24u16), (60, 24)] {
+            let config = Config::default();
+            let mut state = test_state();
+            let feed = UiFeed::new(21.074, "FT8".into());
+            let ui_config = config.ui.clone();
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let rendered = terminal.draw(|frame| {
+                draw(frame, &mut state, &feed, &ui_config, &config);
+            });
+            assert!(rendered.is_ok(), "render failed at {width}x{height}");
+            if width >= 100 {
+                assert!(state.hit_rects.qso_panel.width > 0);
+            } else {
+                assert!(state.mouse_enabled);
+            }
+        }
     }
 
     #[test]

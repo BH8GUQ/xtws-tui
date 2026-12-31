@@ -15,7 +15,12 @@ const TX_ROWS_HEIGHT: u16 = 6;
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
     state.hit_rects = super::HitRects::default();
-    let left_percent = ui_config.left_percent.clamp(30, 75);
+    if area.width < 80 {
+        // Compact single-column fallback: keep the main list and selection visible.
+        draw_rx(frame, area, state, ui_config);
+        return;
+    }
+    let left_percent = ui_config.left_percent.clamp(52, 80);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -24,17 +29,27 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
         ])
         .split(area);
     draw_rx(frame, columns[0], state, ui_config);
-    let right_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(10),
-            Constraint::Min(2),
-            Constraint::Length(7),
-        ])
-        .split(columns[1]);
-    draw_tx(frame, right_rows[0], state);
-    draw_qso_messages(frame, right_rows[1], state, ui_config);
-    draw_rig(frame, right_rows[2], state);
+    if area.width < 100 {
+        // Narrow split layout: list plus compact TX/QSO detail, auxiliary radio hidden.
+        let right_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(10), Constraint::Min(2)])
+            .split(columns[1]);
+        draw_tx(frame, right_rows[0], state);
+        draw_qso_messages(frame, right_rows[1], state, ui_config);
+    } else {
+        let right_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(10),
+                Constraint::Min(2),
+                Constraint::Length(7),
+            ])
+            .split(columns[1]);
+        draw_tx(frame, right_rows[0], state);
+        draw_qso_messages(frame, right_rows[1], state, ui_config);
+        draw_rig(frame, right_rows[2], state);
+    }
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
@@ -63,6 +78,39 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
     if state.left_cursor >= state.left_scroll + visible {
         state.left_scroll = state.left_cursor + 1 - visible;
     }
+    if state.left_lines.is_empty() {
+        let zh = state.settings.config.ui.is_chinese();
+        let theme = super::theme::global();
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                t(zh, "  [~] No decoded messages yet", "  [~] 暂无解码信息"),
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                t(
+                    zh,
+                    "      Waiting for the next FT8/FT4 slot",
+                    "      正在等待下一个 FT8/FT4 时隙",
+                ),
+                Style::default().fg(theme.muted),
+            )),
+            Line::from(Span::styled(
+                t(
+                    zh,
+                    "      Tab focus · Enter reply/send · F2 settings",
+                    "      Tab 切栏 · Enter 回复/发射 · F2 设置",
+                ),
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        state.hit_rects.rx_list = inner;
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(empty), inner);
+        return;
+    }
     let lines: Vec<Line> = state
         .left_lines
         .iter()
@@ -81,11 +129,18 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
                 .as_ref()
                 .map(|tag| format!(" {:^width$} ", tag.label, width = TAG_COLUMN_WIDTH - 2))
                 .unwrap_or_else(|| " ".repeat(TAG_COLUMN_WIDTH));
+            let theme = super::theme::global();
             let style = if selected {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+                if theme.mono() {
+                    Style::default()
+                        .fg(Color::Reset)
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    Style::default()
+                        .fg(theme.selection_fg)
+                        .bg(theme.selection)
+                        .add_modifier(Modifier::BOLD)
+                }
             } else {
                 Style::default().fg(color)
             };
@@ -103,7 +158,9 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
             } else {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
             };
+            let pointer = if selected { "❯" } else { " " };
             Line::from(vec![
+                Span::styled(pointer.to_string(), style),
                 Span::styled(tag_text, tag_style),
                 Span::styled(format!(" {}", line.text), style),
             ])
@@ -206,24 +263,42 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     ]);
     let mut lines = vec![header, sub_header];
     let messages = tx_slot_messages(state);
+    let theme = super::theme::global();
     for (index, (label, message)) in messages.iter().enumerate() {
-        let selected = index == state.tx_slot;
+        let selected = focused && index == state.tx_slot;
+        let current = index == state.active_tx_slot;
         let style = if selected {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else if state.dx_call.is_some() || index == 0 {
-            Style::default().fg(Color::White)
+            if theme.mono() {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default()
+                    .fg(theme.selection_fg)
+                    .bg(theme.selection)
+                    .add_modifier(Modifier::BOLD)
+            }
+        } else if state.dx_call.is_some() || current {
+            Style::default().fg(theme.foreground)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(theme.muted)
+        };
+        let pointer = if selected { "❯" } else { " " };
+        let marker = if current {
+            t(zh, " ← current", " ← 当前")
+        } else {
+            ""
         };
         lines.push(Line::from(vec![
+            Span::styled(pointer.to_string(), style),
             Span::styled(
-                format!(" {label}  "),
-                style.fg(if selected { Color::Black } else { Color::Cyan }),
+                format!("{label}  "),
+                if selected {
+                    style
+                } else {
+                    Style::default().fg(theme.primary)
+                },
             ),
             Span::styled(format!("{message:<34}"), style),
+            Span::styled(marker, Style::default().fg(theme.muted)),
         ]));
     }
     let list_y = inner.y + 2;

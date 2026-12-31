@@ -27,10 +27,110 @@ mod ui;
 
 /// Program entry point.
 pub fn main() {
-    if let Err(e) = run_application() {
+    let args: Vec<String> = std::env::args().collect();
+    let headless = args.iter().any(|arg| arg == "--no-tui")
+        || !std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let result = if headless {
+        run_headless()
+    } else {
+        run_application()
+    };
+    if let Err(e) = result {
         eprintln!("fatal: {e}");
         std::process::exit(1);
     }
+}
+
+/// Plain-text decode mode (`--no-tui` or piped stdout): one decoded message per line.
+fn run_headless() -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    let config_file = config::ConfigFile::new(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("config")
+            .join("config.toml"),
+    );
+    let config = config_file.load()?;
+    let protocol = config.frequency.protocol.clone();
+    let slot = modem::slot_for_protocol(&protocol);
+    let target_rate = 12_000u32;
+    let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
+    let audio_io = audio::AudioIo::new(&config.audio.backend).map_err(|e| e.to_string())?;
+    eprintln!(
+        "headless decode on {} ({protocol})",
+        audio_io.backend_name()
+    );
+    eprintln!("inputs: {:?}", audio_io.input_device_names());
+    let input_override = std::env::var("XTWS_INPUT").ok();
+    let input_name = input_override
+        .as_deref()
+        .or(config.audio.soundcard_input.as_deref());
+    let capture = audio_io
+        .start_capture(target_rate, input_name)
+        .map_err(|e| e.to_string())?;
+    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    if !wait_until_next_slot_boundary(slot, &shutdown) {
+        return Ok(());
+    }
+    let _ = capture.take();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    loop {
+        if !wait_until_next_slot_boundary(slot, &shutdown) {
+            break;
+        }
+        let now = SystemTime::now();
+        let index = modem::slot_index_for_time(now, slot);
+        let prev_index = index.saturating_sub(1);
+        let raw = capture.take();
+        let rate = capture.rate();
+        let mut pcm = if rate != target_rate {
+            resample_pcm_linear(raw, rate, target_rate)
+        } else {
+            raw
+        };
+        if pcm.len() > expected_len {
+            pcm.drain(..pcm.len() - expected_len);
+        }
+        if let Some(error) = capture.take_error() {
+            eprintln!("capture error: {error}");
+        }
+        if pcm.len() < expected_len * 3 / 4 {
+            eprintln!("slot {prev_index}: short audio ({} samples)", pcm.len());
+            continue;
+        }
+        let filter_mode = std::env::var("XTWS_FILTER").unwrap_or_default();
+        condition_with_mode(
+            &mut pcm,
+            if filter_mode.is_empty() {
+                "hp80"
+            } else {
+                &filter_mode
+            },
+        );
+        let peak = pcm.iter().map(|v| i32::from(*v).abs()).max().unwrap_or(0);
+        let rms = (pcm
+            .iter()
+            .map(|v| f64::from(*v) * f64::from(*v))
+            .sum::<f64>()
+            / pcm.len().max(1) as f64)
+            .sqrt();
+        eprintln!(
+            "slot {prev_index}: len={} peak={peak} rms={rms:.0}",
+            pcm.len()
+        );
+        let results = decoder.decode(&pcm);
+        eprintln!("slot {prev_index}: {} decodes", results.len());
+        for d in results {
+            writeln!(
+                out,
+                "{}	{:+.0}	{:.1}	{:+.2}	{}",
+                prev_index, d.snr_db, d.freq_hz, d.dt_sec, d.text
+            )?;
+            out.flush()?;
+        }
+    }
+    Ok(())
 }
 
 /// Runs the FT8 application loop: load config, initialize logs/audio, start the TUI,
@@ -336,6 +436,9 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         };
         if pcm.len() > expected_len {
             pcm.drain(..pcm.len() - expected_len);
+        }
+        if pcm.len() >= expected_len * 3 / 4 {
+            condition_pcm(&mut pcm);
         }
         if let Ok(guard) = state.lock()
             && let Some(hz) = guard.rig.frequency_hz
@@ -923,6 +1026,7 @@ fn sync_qso_to_ui(
     let report = qso.their_snr();
     let rreport = qso.my_snr();
     if let Ok(mut guard) = state.lock() {
+        guard.active_tx_slot = slot;
         if changed || !guard.tx_slot_manual {
             guard.tx_slot = slot;
         }
@@ -950,6 +1054,61 @@ fn take_state_flag(
     pick: impl FnOnce(&mut ui::UiState) -> Option<String>,
 ) -> Option<String> {
     state.lock().ok().and_then(|mut guard| pick(&mut guard))
+}
+
+/// Optional input conditioning: DC/low-frequency high-pass and hot-signal gain.
+fn highpass_pcm(pcm: &mut [i16], cutoff_hz: f64) {
+    let sample_rate = 12_000.0f64;
+    let q = 0.707f64;
+    let w0 = 2.0 * std::f64::consts::PI * cutoff_hz / sample_rate;
+    let alpha = w0.sin() / (2.0 * q);
+    let a0 = 1.0 + alpha;
+    let b0 = (1.0 + w0.cos()) / 2.0 / a0;
+    let b1 = -(1.0 + w0.cos()) / a0;
+    let b2 = b0;
+    let a1 = -2.0 * w0.cos() / a0;
+    let a2 = (1.0 - alpha) / a0;
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for sample in pcm.iter_mut() {
+        let x = f64::from(*sample);
+        let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1;
+        x1 = x;
+        y2 = y1;
+        y1 = y;
+        *sample = y.round().clamp(-32768.0, 32767.0) as i16;
+    }
+}
+
+fn normalize_pcm(pcm: &mut [i16]) {
+    let peak = pcm
+        .iter()
+        .map(|value| i32::from(*value).abs())
+        .max()
+        .unwrap_or(0);
+    if peak > 12_000 {
+        let gain = 12_000.0 / f64::from(peak);
+        for sample in pcm.iter_mut() {
+            *sample = (f64::from(*sample) * gain).round() as i16;
+        }
+    }
+}
+
+fn condition_pcm(pcm: &mut [i16]) {
+    highpass_pcm(pcm, 80.0);
+    normalize_pcm(pcm);
+}
+
+fn condition_with_mode(pcm: &mut [i16], mode: &str) {
+    match mode {
+        "none" => {}
+        "agc" => normalize_pcm(pcm),
+        "hp220" => {
+            highpass_pcm(pcm, 220.0);
+            normalize_pcm(pcm);
+        }
+        _ => condition_pcm(pcm),
+    }
 }
 
 /// Resamples PCM samples from one sample rate to another using linear interpolation.

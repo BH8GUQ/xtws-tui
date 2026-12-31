@@ -426,7 +426,7 @@ fn default_ui_refresh_ms() -> u32 {
     100
 }
 fn default_ui_left_percent() -> u16 {
-    55
+    66
 }
 fn default_ui_show_rx() -> bool {
     true
@@ -770,8 +770,8 @@ fn validate_paths(reporting: &ReportingConfig, logging: &LoggingConfig) -> Confi
 }
 
 fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
-    if ui.refresh_ms == 0 || ui.left_percent == 0 || ui.left_percent >= 100 {
-        return Err("ui.refresh_ms must be > 0 and left_percent in 1..99".into());
+    if ui.refresh_ms == 0 || !(52..=80).contains(&ui.left_percent) {
+        return Err("ui.refresh_ms must be > 0 and left_percent in 52..80".into());
     }
     if !matches!(ui.language.as_str(), "en" | "zh") {
         return Err(format!("ui.language must be 'en' or 'zh', got {}", ui.language).into());

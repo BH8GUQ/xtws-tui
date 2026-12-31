@@ -380,8 +380,8 @@ fn save_candidate(
 
 fn validate_candidate(config: &Config) -> Result<(), String> {
     config.validate().map_err(|error| error.to_string())?;
-    if !(30..=75).contains(&config.ui.left_percent) {
-        return Err("ui.left_percent must be in 30..75".into());
+    if !(52..=80).contains(&config.ui.left_percent) {
+        return Err("ui.left_percent must be in 52..80".into());
     }
     Ok(())
 }
@@ -875,7 +875,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::LeftPercent => {
             config.ui.left_percent =
-                (config.ui.left_percent as i64 + direction * 5).clamp(30, 75) as u16
+                (config.ui.left_percent as i64 + direction * 5).clamp(52, 80) as u16
         }
         Field::Duplex => config.radio.duplex = !config.radio.duplex,
         Field::AutoOperator => config.behavior.auto_operator = !config.behavior.auto_operator,
@@ -1019,7 +1019,7 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             let percent = trimmed
                 .parse::<u16>()
                 .map_err(|_| "invalid percent".to_string())?;
-            if !(30..=75).contains(&percent) {
+            if !(52..=80).contains(&percent) {
                 return Err("percent must be in 30..75".into());
             }
             config.ui.left_percent = percent;
@@ -1069,13 +1069,18 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .take(inner.height as usize)
         .map(|(index, _)| {
             let name = category_label(index, zh);
+            let theme = super::theme::global();
             if index == state.settings.category {
                 Line::from(Span::styled(
-                    format!(" > {name}"),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    format!(" ❯ {name}"),
+                    if theme.mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(theme.selection_fg)
+                            .bg(theme.primary)
+                            .add_modifier(Modifier::BOLD)
+                    },
                 ))
             } else {
                 Line::from(format!("   {name}"))
@@ -1120,14 +1125,45 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
             };
             let label_text = label_with_config(&state.settings.config, *field, zh);
             let pad = 24usize.saturating_sub(display_width(&label_text));
-            let prefix = format!(" {label_text}{} ", " ".repeat(pad));
+            let pointer = if selected { "❯" } else { " " };
+            let prefix = format!("{pointer} {label_text}{} ", " ".repeat(pad));
+            let theme = super::theme::global();
+            if is_bool(*field) {
+                let enabled = shown == "true";
+                let status = if enabled {
+                    t(zh, "enabled", "已启用")
+                } else {
+                    t(zh, "disabled", "已禁用")
+                };
+                let status_style =
+                    Style::default().fg(if enabled { theme.success } else { theme.muted });
+                let label_style = if selected {
+                    Style::default()
+                        .fg(theme.selection_fg)
+                        .bg(theme.selection)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                return Line::from(vec![
+                    Span::styled(prefix, label_style),
+                    Span::styled(status, status_style),
+                ]);
+            }
             if is_color_field(*field) {
-                let preview = super::dashboard::parse_color(&shown);
+                let preview = theme.cap_color(super::dashboard::parse_color(&shown));
                 let swatch = format!(" {shown:<12} ");
                 let mut spans = vec![Span::styled(
                     prefix,
                     if selected {
-                        Style::default().fg(Color::Black).bg(Color::Yellow)
+                        if theme.mono() {
+                            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                        } else {
+                            Style::default()
+                                .fg(theme.selection_fg)
+                                .bg(theme.selection)
+                                .add_modifier(Modifier::BOLD)
+                        }
                     } else {
                         Style::default()
                     },
@@ -1147,10 +1183,15 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
             } else {
                 let text = format!("{prefix}{shown}");
                 if selected {
-                    Line::from(Span::styled(
-                        text,
-                        Style::default().fg(Color::Black).bg(Color::Yellow),
-                    ))
+                    let style = if super::theme::global().mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(super::theme::global().selection_fg)
+                            .bg(super::theme::global().selection)
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    Line::from(Span::styled(text, style))
                 } else {
                     Line::from(text)
                 }
@@ -1298,19 +1339,19 @@ mod tests {
     }
 
     #[test]
-    fn left_percent_is_bounded_to_thirty_seventy_five() {
+    fn left_percent_is_bounded_to_fifty_two_eighty() {
         let mut config = Config::default();
         for _ in 0..50 {
             adjust(&mut config, Field::LeftPercent, -1);
         }
-        assert_eq!(config.ui.left_percent, 30);
+        assert_eq!(config.ui.left_percent, 52);
         for _ in 0..50 {
             adjust(&mut config, Field::LeftPercent, 1);
         }
-        assert_eq!(config.ui.left_percent, 75);
-        assert!(set_text(&mut config, Field::LeftPercent, "29").is_err());
-        assert!(set_text(&mut config, Field::LeftPercent, "76").is_err());
-        assert!(set_text(&mut config, Field::LeftPercent, "55").is_ok());
+        assert_eq!(config.ui.left_percent, 80);
+        assert!(set_text(&mut config, Field::LeftPercent, "51").is_err());
+        assert!(set_text(&mut config, Field::LeftPercent, "81").is_err());
+        assert!(set_text(&mut config, Field::LeftPercent, "66").is_ok());
     }
 
     #[test]
@@ -1353,7 +1394,7 @@ mod tests {
         let mut settings = SettingsState::new(config.clone(), path.clone());
         let mut status = None;
         let mut candidate = config.clone();
-        candidate.ui.left_percent = 20;
+        candidate.ui.left_percent = 30;
         let ok = save_candidate(
             &mut settings,
             &mut status,
