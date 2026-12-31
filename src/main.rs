@@ -307,7 +307,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         }
 
         match wait_for_slot_or_manual(slot, &state, &shutdown, min_tx_seconds) {
-            SlotWake::Boundary => {}
+            SlotWake::Boundary => {
+                if let Ok(mut guard) = state.lock() {
+                    ui::resume_auto_tx_slot(&mut guard);
+                }
+            }
             SlotWake::Shutdown => break,
             SlotWake::Manual => {
                 let now = SystemTime::now();
@@ -357,6 +361,10 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                     } else if let Ok(mut guard) = state.lock() {
                         guard.status_message = Some(format!("too late to send this slot: {text}"));
                     }
+                    if let Ok(mut guard) = state.lock() {
+                        ui::resume_auto_tx_slot(&mut guard);
+                    }
+                    sync_qso_to_ui(&state, &qso, &mut last_qso_state);
                     continue;
                 }
                 let pending = {
@@ -668,6 +676,10 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             } else if let Ok(mut guard) = state.lock() {
                 guard.status_message = Some(format!("too late to send this slot: {text}"));
             }
+            if let Ok(mut guard) = state.lock() {
+                ui::resume_auto_tx_slot(&mut guard);
+            }
+            sync_qso_to_ui(&state, &qso, &mut last_qso_state);
         } else if let Some(action @ qso::Action::Transmit { .. }) =
             qso.next_action_if(tx_enabled, parity)
         {

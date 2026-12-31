@@ -235,6 +235,12 @@ impl UiState {
     }
 }
 
+/// Ends a temporary manual TX-slot selection and returns to the QSO's active slot.
+pub fn resume_auto_tx_slot(state: &mut UiState) {
+    state.tx_slot_manual = false;
+    state.tx_slot = state.active_tx_slot;
+}
+
 fn clamp_cursor(lines: &[UiLine], at_bottom: bool, current: usize) -> usize {
     if lines.is_empty() {
         return 0;
@@ -1342,6 +1348,17 @@ mod tests {
         assert!(!rects_overlap(hits.rx_list, hits.tx_list));
         assert!(hits.qso_panel.width > 0);
         assert!(hits.tx_list.y + hits.tx_list.height <= 24);
+    }
+
+    #[test]
+    fn resume_auto_tx_slot_clears_manual_override() {
+        let mut state = test_state();
+        state.active_tx_slot = 2;
+        state.tx_slot = 5;
+        state.tx_slot_manual = true;
+        resume_auto_tx_slot(&mut state);
+        assert!(!state.tx_slot_manual);
+        assert_eq!(state.tx_slot, 2);
     }
 
     #[test]
