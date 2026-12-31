@@ -86,7 +86,8 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
     let capture = audio_io
         .start_capture(target_rate, input_name)
         .map_err(|e| e.to_string())?;
-    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
+    let mut decoder =
+        modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
     let shutdown = Arc::new(AtomicBool::new(false));
     if !wait_until_next_slot_boundary(slot, &shutdown) {
         return Ok(());
@@ -292,7 +293,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         )
         .map_err(|e| e.to_string())?;
 
-    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
+    let mut decoder =
+        modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
     // Decoder defaults in mfsk_core expect 12 kHz audio regardless of TX soundcard rate.
     let target_rate = 12_000u32;
     let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
@@ -478,6 +480,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             skip_decode_slot = None;
         }
         if !tx_slot_was_ours && pcm.len() >= expected_len * 3 / 4 {
+            let priority = match state.lock() {
+                Ok(guard) => guard.settings.config.decode.priority.clone(),
+                Err(_) => break,
+            };
+            decoder.set_priority(&priority);
             let results = decoder.decode(&pcm);
             qso.on_decode(&results, prev_parity, prev_index);
             if !auto_mode_enabled(&state) && qso.state_name() == "CQ" && !qso.is_manual_cq_active()

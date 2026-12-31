@@ -105,6 +105,8 @@ pub struct DecodeConfig {
     pub low_freq_hz: f32,
     #[serde(default = "default_high_freq_hz")]
     pub high_freq_hz: f32,
+    #[serde(default = "default_decode_priority")]
+    pub priority: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -341,6 +343,9 @@ fn default_low_freq_hz() -> f32 {
 fn default_high_freq_hz() -> f32 {
     3_000.0
 }
+fn default_decode_priority() -> String {
+    "accuracy".into()
+}
 fn default_sample_rate() -> u32 {
     12_000
 }
@@ -514,6 +519,7 @@ impl Default for DecodeConfig {
         Self {
             low_freq_hz: default_low_freq_hz(),
             high_freq_hz: default_high_freq_hz(),
+            priority: default_decode_priority(),
         }
     }
 }
@@ -716,6 +722,9 @@ fn validate_audio(audio: &AudioConfig) -> ConfigResult<()> {
 fn validate_decode(decode: &DecodeConfig) -> ConfigResult<()> {
     if decode.low_freq_hz < 0.0 || decode.high_freq_hz <= decode.low_freq_hz {
         return Err("decode requires 0 <= low_freq_hz < high_freq_hz".into());
+    }
+    if !matches!(decode.priority.as_str(), "speed" | "balanced" | "accuracy") {
+        return Err("decode.priority must be 'speed', 'balanced' or 'accuracy'".into());
     }
     Ok(())
 }
@@ -1107,6 +1116,7 @@ fn write_decode(document: &mut DocumentMut, decode: &DecodeConfig) {
     let table = section(document, "decode");
     set_float(table, "low_freq_hz", f64::from(decode.low_freq_hz));
     set_float(table, "high_freq_hz", f64::from(decode.high_freq_hz));
+    set_str(table, "priority", &decode.priority);
 }
 
 fn write_tx(document: &mut DocumentMut, tx: &TxConfig) {
@@ -1402,5 +1412,35 @@ network_port = 0
         assert!(validate_ui(&ui).is_ok());
         ui.color_new_call = "notacolor".into();
         assert!(validate_ui(&ui).is_err());
+    }
+
+    #[test]
+    fn decode_priority_validation() {
+        let mut decode = DecodeConfig::default();
+        assert_eq!(decode.priority, "accuracy");
+        for valid in ["speed", "balanced", "accuracy"] {
+            decode.priority = valid.into();
+            assert!(validate_decode(&decode).is_ok());
+        }
+        decode.priority = "fastest".into();
+        assert!(validate_decode(&decode).is_err());
+    }
+
+    #[test]
+    fn decode_priority_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("xtws-priority-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let file = ConfigFile::new(&path);
+        let mut cfg = file.load().unwrap_or_default();
+        cfg.station.callsign = "BH8GUQ".into();
+        cfg.station.grid = "OM89".into();
+        cfg.decode.priority = "speed".into();
+        file.save(&cfg).expect("save priority");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("priority = \"speed\""));
+        let loaded = file.load().expect("reload priority");
+        assert_eq!(loaded.decode.priority, "speed");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
