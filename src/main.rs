@@ -707,6 +707,9 @@ fn run_application(headless: bool) -> Result<(), Box<dyn Error>> {
                 Err(_) => break,
             };
             decoder.set_priority(&priority);
+            let target_call = qso.target_call().map(str::to_string);
+            let target_grid = qso.target_grid().map(str::to_string);
+            decoder.set_qso_ap_hint(&my_call, target_call.as_deref(), target_grid.as_deref());
             let results = decoder.decode(&pcm);
             let decoded_count = results.len();
             if headless {

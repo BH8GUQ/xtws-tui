@@ -474,26 +474,45 @@ pub fn is_maidenhead_grid(s: &str) -> bool {
     true
 }
 
-/// Basic callsign sanity check: letters, digits and optional portable slash.
+/// Callsign check supporting portable/mobile modifiers such as JA1ABC/P,
+/// W1AW/QRP, KH0/JA1ABC and JA1ABC/1; rejects malformed or ambiguous slashes.
 pub fn is_valid_callsign(call: &str) -> bool {
-    if call.len() < 3 || call.len() > 12 || !call.is_ascii() {
+    let trimmed = call.trim();
+    if trimmed.len() < 3 || trimmed.len() > 12 || !trimmed.is_ascii() {
         return false;
     }
-    if call.starts_with('/') || call.ends_with('/') {
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
         return false;
     }
-    let mut has_alpha = false;
-    let mut has_digit = false;
-    for b in call.bytes() {
-        if b.is_ascii_alphabetic() {
-            has_alpha = true;
-        } else if b.is_ascii_digit() {
-            has_digit = true;
-        } else if b != b'/' {
+    let mut standard_parts = 0;
+    for part in &parts {
+        if !part.bytes().all(|b| b.is_ascii_alphanumeric()) || part.len() > 8 {
+            return false;
+        }
+        let has_alpha = part.bytes().any(|b| b.is_ascii_alphabetic());
+        let has_digit = part.bytes().any(|b| b.is_ascii_digit());
+        if has_alpha && has_digit && part.len() >= 3 {
+            standard_parts += 1;
+        } else if !is_call_modifier(part) {
             return false;
         }
     }
-    has_alpha && has_digit
+    if parts.len() == 2 {
+        standard_parts >= 1 && (is_call_modifier(parts[1]) || standard_parts == 2)
+    } else {
+        standard_parts == 1
+    }
+}
+
+fn is_call_modifier(part: &str) -> bool {
+    match part.len() {
+        1 => part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()),
+        2..=4 => part.bytes().all(|b| b.is_ascii_uppercase()),
+        _ => false,
+    }
 }
 
 /// // 解析 CQ 消息并返回呼号与网格，支持 CQ DX/BY/TEST/POTA 等修饰词。
@@ -645,6 +664,42 @@ mod tests {
         assert_eq!(qso.working_target_call(), None);
         qso.state = QsoState::ReportSent;
         assert_eq!(qso.working_target_call(), Some("ID1OHJ"));
+    }
+
+    #[test]
+    fn callsign_accepts_portable_and_rejects_malformed_slashes() {
+        for call in [
+            "JA1ABC",
+            "JA1ABC/P",
+            "W1AW/QRP",
+            "KH0/JA1ABC",
+            "JA1ABC/1",
+            "3Y0Z",
+        ] {
+            assert!(is_valid_callsign(call), "{call} should be valid");
+        }
+        for call in [
+            "JA1ABC/",
+            "/P",
+            "JA1ABC//P",
+            "JA1ABC/TOOLONG",
+            "123/456",
+            "A/B",
+        ] {
+            assert!(!is_valid_callsign(call), "{call} should be rejected");
+        }
+    }
+
+    #[test]
+    fn parse_cq_and_qso_accept_portable_callsigns() {
+        assert_eq!(
+            parse_cq("CQ POTA JA1ABC/P PM95"),
+            Some(("JA1ABC/P".into(), "PM95".into()))
+        );
+        assert_eq!(
+            parse_me_other_grid("BH8GUQ W1AW/QRP FN31", "BH8GUQ"),
+            Some(("W1AW/QRP".into(), "FN31".into()))
+        );
     }
 
     #[test]

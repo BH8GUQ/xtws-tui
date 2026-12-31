@@ -9,6 +9,8 @@ An FT8 / FT4 transceiver for the terminal: rig control through rigctld, audio th
 ## Features
 
 - FT8 / FT4 encode and decode with `speed`, `balanced` and `accuracy` decode priority
+- Active QSOs feed the station and partner callsign/grid to the decoder as an AP hint
+- Portable/mobile callsigns such as `/P`, `/QRP`, `/M` and `KH0/JA1ABC` are parsed and logged
 - Rig control (frequency, mode, PTT) through rigctld with automatic reconnect
 - PulseAudio / ALSA audio input and output with automatic capture reconnect
 - Keyboard-driven TUI: RX feed, TX slots, radio and QSO panels and log viewer
@@ -185,6 +187,25 @@ Example `candidate.json`:
 - DT monitoring in `--no-tui` and `--headless`: a stderr warning after 3 consecutive slots with mean `|DT| > 0.5s`; `--headless` disables TX if decoded DT exceeds ±1s.
 - A single-instance lock prevents two processes from controlling the same radio and audio devices.
 - rigctld reconnects automatically and resynchronizes state after disconnects.
+
+## systemd service
+
+The repository ships [`contrib/xtws-tui.service`](contrib/xtws-tui.service), which runs the daemon with `--headless`. Example installation:
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin xtws
+sudo usermod -aG audio,dialout xtws
+sudo install -Dm755 target/release/xtws-tui /usr/local/bin/xtws-tui
+sudo install -Dm644 config/config.toml /etc/xtws-tui/config.toml
+# edit /etc/xtws-tui/config.toml: set audio.backend = "alsa", audio device names,
+# and absolute log/worked paths under /var/lib/xtws-tui/logs/...
+sudo install -Dm644 contrib/xtws-tui.service /etc/systemd/system/xtws-tui.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now xtws-tui
+journalctl -u xtws-tui -f
+```
+
+The service runs as user `xtws` with `XTWS_CONFIG=/etc/xtws-tui/config.toml`, working directory and writable state under `/var/lib/xtws-tui`. Run rigctld as its own service; stop with `sudo systemctl stop xtws-tui`.
 
 ## LoTW
 

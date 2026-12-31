@@ -9,6 +9,8 @@
 ## 功能
 
 - FT8 / FT4 编解码，支持 `speed`、`balanced`、`accuracy` 三档解码优先级
+- 活动 QSO 自动把本台与对方呼号/网格作为 AP 提示交给解码器
+- 支持 `/P`、`/QRP`、`/M`、`KH0/JA1ABC` 等便携/移动呼号解析与日志
 - rigctld 控制频率、模式和 PTT，断线自动重连
 - PulseAudio / ALSA 音频输入输出，采集设备断开后自动重连
 - 全键盘 TUI：收信、发送槽、电台、通联状态与日志浏览
@@ -185,6 +187,25 @@ end
 - `--no-tui` 与 `--headless` 下监控 DT：连续 3 个时隙平均 `|DT| > 0.5s` 输出 stderr 告警；`--headless` 下解码 DT 超过 ±1s 会禁止发射。
 - 同一主机单实例锁，避免两个进程同时控制电台和音频。
 - rigctld 断开后自动重连并重新同步状态。
+
+## systemd 服务
+
+仓库提供 [`contrib/xtws-tui.service`](contrib/xtws-tui.service)，以 `--headless` 运行挂机守护进程。示例安装步骤：
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin xtws
+sudo usermod -aG audio,dialout xtws
+sudo install -Dm755 target/release/xtws-tui /usr/local/bin/xtws-tui
+sudo install -Dm644 config/config.toml /etc/xtws-tui/config.toml
+# 编辑 /etc/xtws-tui/config.toml：audio.backend = "alsa"、填写声卡设备名，
+# 日志与已通联文件建议使用绝对路径 /var/lib/xtws-tui/logs/...
+sudo install -Dm644 contrib/xtws-tui.service /etc/systemd/system/xtws-tui.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now xtws-tui
+journalctl -u xtws-tui -f
+```
+
+服务以 `xtws` 用户运行，`XTWS_CONFIG=/etc/xtws-tui/config.toml`，工作目录与可写目录为 `/var/lib/xtws-tui`。rigctld 需作为独立服务另行启动；停止服务使用 `sudo systemctl stop xtws-tui`。
 
 ## LoTW
 

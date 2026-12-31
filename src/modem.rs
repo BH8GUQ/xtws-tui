@@ -4,6 +4,7 @@ use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft4::Ft4;
 use mfsk_core::ft8::Ft8;
 use mfsk_core::msg::decoded::Decoded;
+use mfsk_core::msg::{ApHint, ApPassMask};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // FT8/FT4 decoding helpers built on top of mfsk_core.
@@ -59,6 +60,33 @@ impl SlotDecoder {
         match self {
             Self::Ft8(decoder) => decoder.params_mut().depth = depth,
             Self::Ft4(decoder) => decoder.params_mut().depth = depth,
+        }
+    }
+
+    /// 在活动 QSO 中把本台与对方呼号/网格作为 AP 提示交给解码器。
+    /// 只允许 QSO 上下文相关的假设（5/6/8/9/10/11），不含盲 CQ。
+    pub fn set_qso_ap_hint(
+        &mut self,
+        my_call: &str,
+        target_call: Option<&str>,
+        target_grid: Option<&str>,
+    ) {
+        let hint = target_call
+            .map(str::trim)
+            .filter(|call| !call.is_empty())
+            .map(|call| {
+                let mut hint = ApHint::new()
+                    .with_call1(my_call.trim())
+                    .with_call2(call)
+                    .with_allow(ApPassMask::only(&[5, 6, 8, 9, 10, 11]));
+                if let Some(grid) = target_grid.map(str::trim).filter(|grid| !grid.is_empty()) {
+                    hint = hint.with_his_grid(grid);
+                }
+                hint
+            });
+        match self {
+            Self::Ft8(decoder) => decoder.set_ap_hint(hint),
+            Self::Ft4(decoder) => decoder.set_ap_hint(hint),
         }
     }
 
@@ -190,6 +218,28 @@ mod tests {
             t0 + Duration::from_millis(7500),
             FT4_SLOT
         ));
+    }
+
+    #[test]
+    fn qso_ap_hint_is_set_and_cleared() {
+        let mut decoder = SlotDecoder::for_protocol("FT8");
+        decoder.set_qso_ap_hint("BH8GUQ", Some("JA1ABC"), Some("PM95"));
+        match &decoder {
+            SlotDecoder::Ft8(inner) => {
+                let hint = inner.extras().ap_hint.as_ref().expect("hint set");
+                assert_eq!(hint.call1.as_deref(), Some("BH8GUQ"));
+                assert_eq!(hint.call2.as_deref(), Some("JA1ABC"));
+                assert_eq!(hint.his_grid.as_deref(), Some("PM95"));
+                assert!(hint.allow.allows(8));
+                assert!(!hint.allow.allows(12));
+            }
+            SlotDecoder::Ft4(_) => panic!("expected FT8 decoder"),
+        }
+        decoder.set_qso_ap_hint("BH8GUQ", None, None);
+        match decoder {
+            SlotDecoder::Ft8(inner) => assert!(inner.extras().ap_hint.is_none()),
+            SlotDecoder::Ft4(_) => panic!("expected FT8 decoder"),
+        }
     }
 
     #[test]

@@ -1,0 +1,27 @@
+[Unit]
+Description=XTWS-TUI FT8/FT4 headless daemon
+Documentation=https://github.com/BH8GUQ/xtws-tui
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xtws
+Group=xtws
+SupplementaryGroups=audio dialout
+WorkingDirectory=/var/lib/xtws-tui
+StateDirectory=xtws-tui
+Environment=XTWS_CONFIG=/etc/xtws-tui/config.toml
+Environment=RUST_LOG=warn
+ExecStart=/usr/local/bin/xtws-tui --headless
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/var/lib/xtws-tui
+
+[Install]
+WantedBy=multi-user.target
