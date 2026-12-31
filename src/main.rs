@@ -19,6 +19,7 @@ mod dxcc;
 mod engine;
 mod logs;
 mod lotw;
+mod lua_script;
 mod modem;
 mod qso;
 mod rig;
@@ -125,6 +126,18 @@ fn run_application() -> Result<(), Box<dyn Error>> {
 
     let protocol = config.frequency.protocol.clone();
     let slot = modem::slot_for_protocol(&protocol);
+    let lua_scorer =
+        if config.auto_reply.script_enabled && !config.auto_reply.script_path.trim().is_empty() {
+            match lua_script::LuaScorer::load(config.auto_reply.script_path.trim()) {
+                Ok(scorer) => Some(scorer),
+                Err(error) => {
+                    eprintln!("auto-reply Lua script disabled: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
     if let Some(ref manual) = config.test.manual_tx {
         let parts: Vec<&str> = manual.split_whitespace().collect();
@@ -213,9 +226,16 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         calls: worked_set.clone(),
                         grids: worked_grids.clone(),
                         dxcc: worked_dxcc.clone(),
+                        my_grid: config.station.grid.clone(),
                     };
-                    let outcome =
-                        auto_reply::evaluate(&config.auto_reply, &candidates, &worked_ctx);
+                    let outcome = auto_reply::evaluate_with_script(
+                        &config.auto_reply,
+                        &candidates,
+                        &worked_ctx,
+                        lua_scorer.as_ref(),
+                        &my_call,
+                        &protocol,
+                    );
                     for scored in &outcome.ranked {
                         let line = auto_reply::format_decision(scored);
                         if let Err(e) = run_log_store.append_event(prev_index, "AUTO", &line) {

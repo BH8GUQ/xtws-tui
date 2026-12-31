@@ -1,0 +1,33 @@
+-- Lua scoring hook for automatic reply.
+-- Copy to config/auto_reply.lua, then set in config.toml:
+--   [auto_reply]
+--   script_enabled = true
+--   script_path = "config/auto_reply.lua"
+--
+-- score(candidate, context) is called once per decoded CQ candidate and must
+-- return a number added to the built-in score (positive or negative).
+
+function score(candidate, context)
+    local delta = 0
+
+    -- candidate.call / candidate.grid / candidate.snr
+    if candidate.call:sub(1, 2) == "JA" then
+        delta = delta + 10
+    end
+
+    -- context.distance_km is nil when either grid is invalid
+    if context.distance_km and context.distance_km < 500 then
+        delta = delta + 30
+    end
+
+    if context.snr >= 0 then
+        delta = delta + 5
+    end
+
+    -- never auto-reply to stations already in the worked list
+    if context.worked_before then
+        delta = delta - 1000
+    end
+
+    return delta
+end

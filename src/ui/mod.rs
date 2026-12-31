@@ -41,8 +41,21 @@ const RIG_STEPS_HZ: [u64; 3] = [100, 1_000, 5_000];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
-    Left,
-    Right,
+    Rx,
+    Tx,
+    Radio,
+    Messages,
+}
+
+impl Focus {
+    pub fn next(self) -> Self {
+        match self {
+            Focus::Rx => Focus::Tx,
+            Focus::Tx => Focus::Radio,
+            Focus::Radio => Focus::Messages,
+            Focus::Messages => Focus::Rx,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,6 +97,7 @@ pub struct HitRects {
     pub rig_freq: Rect,
     pub rig_mode: Rect,
     pub rig_power: Rect,
+    pub qso_panel: Rect,
     pub settings_fields: Rect,
     pub settings_fields_start: usize,
     pub settings_categories: Rect,
@@ -110,6 +124,8 @@ pub struct UiState {
     pub call_first: bool,
     pub hold_tx_freq: bool,
     pub tx_even: bool,
+    pub auto_cq: bool,
+    pub messages_scroll: usize,
     pub render_gen: u64,
     pub rendered_gen: u64,
     pub should_quit: bool,
@@ -128,7 +144,7 @@ impl UiState {
             right_lines: Vec::new(),
             left_cursor: 0,
             left_scroll: 0,
-            focus: Focus::Left,
+            focus: Focus::Rx,
             my_call,
             my_grid: config.station.grid.clone(),
             dx_call: None,
@@ -143,6 +159,8 @@ impl UiState {
             call_first: false,
             hold_tx_freq: false,
             tx_even: config.behavior.cq_slot == 0,
+            auto_cq: config.behavior.auto_cq,
+            messages_scroll: 0,
             render_gen: 0,
             rendered_gen: 0,
             should_quit: false,
@@ -303,11 +321,17 @@ fn handle_key(
         state.should_quit = true;
         return;
     }
+    let typing = (state.screen == Screen::Dashboard && state.rig.input.is_some())
+        || (state.screen == Screen::Settings && state.settings.editing.is_some())
+        || (state.screen == Screen::Logs && state.logs.filter_input.is_some());
+    if key.code == KeyCode::Char('q') && !typing && !key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.should_quit = true;
+        return;
+    }
     match key.code {
         KeyCode::F(1) => state.screen = Screen::Dashboard,
         KeyCode::F(2) => state.screen = Screen::Settings,
         KeyCode::F(3) => state.screen = Screen::Logs,
-        KeyCode::Char('q') if state.screen == Screen::Dashboard => state.should_quit = true,
         _ => match state.screen {
             Screen::Dashboard => dashboard_key(state, key),
             Screen::Settings => settings::handle_key(state, terminal, key),
@@ -318,18 +342,12 @@ fn handle_key(
 
 fn dashboard_key(state: &mut UiState, key: KeyEvent) {
     match key.code {
-        KeyCode::Left => state.focus = Focus::Left,
-        KeyCode::Right => state.focus = Focus::Right,
-        KeyCode::Tab => {
-            state.focus = if state.focus == Focus::Left {
-                Focus::Right
-            } else {
-                Focus::Left
-            }
-        }
+        KeyCode::Left => state.focus = Focus::Rx,
+        KeyCode::Right => state.focus = Focus::Tx,
+        KeyCode::Tab | KeyCode::BackTab => state.focus = state.focus.next(),
         KeyCode::Up => move_selection(state, true),
         KeyCode::Down => move_selection(state, false),
-        KeyCode::Enter if state.focus == Focus::Left => {
+        KeyCode::Enter if state.focus == Focus::Rx => {
             if let Some(line) = state.left_lines.get(state.left_cursor)
                 && let (Some(call), Some(slot)) = (
                     feed::extract_reply_call_from_line(&line.text, &state.my_call),
@@ -443,6 +461,18 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                 }
             ));
         }
+        KeyCode::Char('k') => {
+            state.auto_cq = !state.auto_cq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(state.settings.config.ui.is_chinese(), "Auto CQ", "自动 CQ"),
+                if state.auto_cq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
         KeyCode::Char('o') => {
             state.tx_even = !state.tx_even;
             state.status_message = Some(format!(
@@ -504,7 +534,19 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
 }
 
 fn move_selection(state: &mut UiState, upward: bool) {
-    if state.focus == Focus::Right {
+    if state.focus == Focus::Radio {
+        step_rig_frequency(state, if upward { 1 } else { -1 });
+        return;
+    }
+    if state.focus == Focus::Messages {
+        if upward {
+            state.messages_scroll = state.messages_scroll.saturating_add(1);
+        } else {
+            state.messages_scroll = state.messages_scroll.saturating_sub(1);
+        }
+        return;
+    }
+    if state.focus == Focus::Tx {
         const TX_SLOTS: usize = 6;
         state.tx_slot = if upward {
             state.tx_slot.saturating_sub(1)
@@ -715,8 +757,8 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     }
     let actions: Vec<&'static str> = match state.screen {
         Screen::Dashboard => vec![
-            t(zh, "← RX", "← 收信"),
-            t(zh, "→ TX", "→ 发信"),
+            t(zh, "Tab Pane", "Tab 切栏"),
+            t(zh, "←→ RX/TX", "←→ 收/发"),
             t(zh, "Enter Reply", "Enter 回复"),
             t(zh, "c CQ", "c 呼叫 CQ"),
             t(zh, "a Auto", "a 自动"),
@@ -729,10 +771,11 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "q Quit", "q 退出"),
         ],
         Screen::Settings => vec![
-            t(zh, "↑↓ Field", "↑↓ 字段"),
+            t(zh, "Tab Pane", "Tab 切块"),
+            t(zh, "↑↓ Select", "↑↓ 选择"),
             t(zh, "←→ Change", "←→ 修改"),
             t(zh, "Enter Edit", "Enter 编辑"),
-            t(zh, "s Save", "s 保存"),
+            t(zh, "q Quit", "q 退出"),
             t(zh, "Esc Back", "Esc 返回"),
         ],
         Screen::Logs => vec![
@@ -762,6 +805,7 @@ fn draw_header(
     feed: &UiFeed,
     _config: &Config,
 ) {
+    let zh = state.settings.config.ui.is_chinese();
     let frequency = match &state.rig.input {
         Some(buffer) => format!("{} MHz_", buffer),
         None => match state.rig.frequency_hz {
@@ -769,19 +813,41 @@ fn draw_header(
             None => format!("{:.3} MHz", feed.freq_mhz),
         },
     };
-    let zh = state.settings.config.ui.is_chinese();
     let rig_state = if state.rig.connected {
         t(zh, "RIG OK", "电台正常")
     } else {
-        t(zh, "RIG --", "电台未连接")
+        t(zh, "RIG --", "电台断开")
     };
-    let mode = state.rig.mode.clone().unwrap_or_else(|| feed.mode.clone());
-    let auto = if state.auto_enabled { "AUTO" } else { "MANUAL" };
-    let focus = if state.focus == Focus::Left {
-        "< RX"
+    let rig_color = if state.rig.connected {
+        Color::Black
     } else {
-        "TX >"
+        Color::Red
     };
+    let rig_bg = if state.rig.connected {
+        Color::Green
+    } else {
+        Color::LightRed
+    };
+    let mode = feed.mode.clone();
+    let auto = if state.auto_enabled {
+        t(zh, "AUTO", "自动")
+    } else {
+        t(zh, "MANUAL", "手动")
+    };
+    let focus = match state.focus {
+        Focus::Rx => t(zh, "< RX", "< 收信"),
+        Focus::Tx => t(zh, "TX >", "发信 >"),
+        Focus::Radio => t(zh, "RADIO", "电台"),
+        Focus::Messages => t(zh, "MSG", "消息"),
+    };
+    let clock = format_utc_clock();
+    let right_text = format!("UTC {clock}  [{}]", state.rig.endpoint);
+    let left_plain = format!(
+        " XTWS  {} {}  {}  {}  {}  {}  {} ",
+        state.my_call, state.my_grid, frequency, mode, rig_state, auto, focus
+    );
+    let used = display_width(&left_plain) + display_width(&right_text) + 1;
+    let pad = usize::from(area.width).saturating_sub(used);
     let line = Line::from(vec![
         Span::styled(
             " XTWS ",
@@ -790,22 +856,61 @@ fn draw_header(
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" {} {}  ", state.my_call, state.my_grid)),
+        Span::raw(" "),
+        Span::styled(
+            format!("{} {}", state.my_call, state.my_grid),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
         Span::styled(
             format!(" {frequency} "),
-            Style::default().fg(Color::Black).bg(Color::Green),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" {}  {}  {}  {}  ", mode, rig_state, auto, focus)),
+        Span::raw("  "),
         Span::styled(
-            format!("{}  ", format_utc_clock()),
-            Style::default().fg(Color::White),
+            format!(" {mode} "),
+            Style::default().fg(Color::Black).bg(Color::Cyan),
         ),
+        Span::raw("  "),
         Span::styled(
-            format!("  [{}]", state.rig.endpoint),
-            Style::default().fg(Color::DarkGray),
+            format!(" {rig_state} "),
+            Style::default()
+                .fg(rig_color)
+                .bg(rig_bg)
+                .add_modifier(Modifier::BOLD),
         ),
+        Span::raw("  "),
+        Span::styled(
+            format!(" {auto} "),
+            Style::default().fg(Color::Black).bg(if state.auto_enabled {
+                Color::Magenta
+            } else {
+                Color::DarkGray
+            }),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format!(" {focus} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(pad + 1)),
+        Span::styled(right_text, Style::default().fg(Color::DarkGray)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
 }
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {

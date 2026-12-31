@@ -68,6 +68,63 @@ All keys and comments are in [`config/config.toml.example`](config/config.toml.e
 
 Automatic reply scores CQ candidates by rule weights; candidate scores and matched rules are written to the runtime log, filterable in `F3`.
 
+## Lua reply script
+
+Advanced scoring can be written in Lua. Hard filters and built-in rules still apply; the number returned by the script is added to the built-in score.
+
+Configuration (`config/config.toml`):
+
+```toml
+[auto_reply]
+script_enabled = true
+script_path = "config/auto_reply.lua"
+```
+
+The script defines `score(candidate, context)`, called once for each decoded CQ candidate, and returns a number (positive adds weight, negative subtracts):
+
+```lua
+function score(candidate, context)
+    local delta = 0
+    if candidate.call:sub(1, 2) == "JA" then delta = delta + 10 end
+    if context.distance_km and context.distance_km < 500 then delta = delta + 30 end
+    if context.snr >= 0 then delta = delta + 5 end
+    if context.worked_before then delta = delta - 1000 end
+    return delta
+end
+```
+
+`candidate` fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `call` | string | Received callsign |
+| `grid` | string | Received grid locator (may be empty) |
+| `snr` | number | Signal report in dB |
+
+`context` fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `my_call` | string | Your callsign |
+| `my_grid` | string | Your grid locator |
+| `protocol` | string | `FT8` or `FT4` |
+| `distance_km` | number or nil | Great-circle distance between grids; nil when a grid is invalid |
+| `dxcc` | string or nil | DXCC entity name |
+| `is_new_call` | boolean | Callsign not worked yet |
+| `is_new_grid` | boolean | Grid not worked yet |
+| `is_new_dxcc` | boolean | DXCC entity not worked yet |
+| `worked_before` | boolean | Callsign already worked |
+
+Runtime and safety limits:
+
+- Requires a `lua` command (Lua 5.4) in PATH: `nix profile install nixpkgs#lua` on NixOS, `sudo apt install lua5.4` on Debian/Ubuntu
+- The script is loaded once at startup and only called when automatic reply is on and the slot has CQ candidates; it does not block RX or TX
+- Each candidate has a Lua instruction budget (about 100k VM instructions) and the per-slot batch run is capped at 800ms. Timeouts or runtime errors are killed and logged; that candidate keeps its built-in score so the QSO flow is not stalled
+- Missing or syntactically invalid script disables the script and logs the error; built-in rules keep working
+- With `script_enabled = false` the script is never loaded
+
+See [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
+
 ## FAQ
 
 - **Header shows `RIG --`**: rigctld is not running, or `radio.network_host` / `radio.network_port` is wrong. Check `rigctld -t 4532`; the background worker reconnects automatically.

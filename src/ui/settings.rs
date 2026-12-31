@@ -11,7 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CATEGORIES: [&str; 12] = [
     "Station",
@@ -27,6 +27,12 @@ pub const CATEGORIES: [&str; 12] = [
     "LoTW",
     "UI",
 ];
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum SettingsPane {
+    Categories,
+    Fields,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Field {
@@ -64,6 +70,11 @@ pub enum Field {
     MinScore,
     RuleEnabled(usize),
     RuleWeight(usize),
+    PrefixEnabled(usize),
+    PrefixList(usize),
+    PrefixDelta(usize),
+    ScriptEnabled,
+    ScriptPath,
     WorkedCallsPath,
     WorkedGridsPath,
     RunLogDir,
@@ -90,16 +101,16 @@ pub enum Field {
     LotwTqslPath,
     LotwAutoUpload,
     LotwAutoDownload,
+    AutoCq,
 }
 
 pub struct SettingsState {
     pub config: Config,
     path: PathBuf,
+    pub pane: SettingsPane,
     pub category: usize,
     pub field: usize,
     pub editing: Option<String>,
-    pub dirty: bool,
-    discard_armed: bool,
 }
 
 impl SettingsState {
@@ -107,11 +118,10 @@ impl SettingsState {
         Self {
             config,
             path,
+            pane: SettingsPane::Categories,
             category: 0,
             field: 0,
             editing: None,
-            dirty: false,
-            discard_armed: false,
         }
     }
 
@@ -139,6 +149,7 @@ impl SettingsState {
             5 => vec![Field::SampleRate, Field::TxOffsetHz, Field::Amplitude],
             6 => vec![
                 Field::AutoOperator,
+                Field::AutoCq,
                 Field::AutoReplyCq,
                 Field::AutoReplyNewGrid,
                 Field::AutoReplyNewDxcc,
@@ -154,6 +165,13 @@ impl SettingsState {
                     fields.push(Field::RuleEnabled(index));
                     fields.push(Field::RuleWeight(index));
                 }
+                for index in 0..self.config.auto_reply.prefix_rules.len() {
+                    fields.push(Field::PrefixEnabled(index));
+                    fields.push(Field::PrefixList(index));
+                    fields.push(Field::PrefixDelta(index));
+                }
+                fields.push(Field::ScriptEnabled);
+                fields.push(Field::ScriptPath);
                 fields
             }
             8 => vec![Field::WorkedCallsPath, Field::WorkedGridsPath],
@@ -232,7 +250,6 @@ pub fn handle_key(
     key: KeyEvent,
 ) {
     let settings = &mut state.settings;
-    let zh_setting = settings.config.ui.is_chinese();
     if settings.editing.is_some() {
         match key.code {
             KeyCode::Esc => settings.editing = None,
@@ -240,7 +257,11 @@ pub fn handle_key(
                 let text = settings.editing.take().unwrap_or_default();
                 if let Some(field) = settings.selected_field() {
                     match set_text(&mut settings.config, field, &text) {
-                        Ok(()) => settings.dirty = true,
+                        Ok(()) => persist_settings(
+                            &settings.config,
+                            &settings.path,
+                            &mut state.status_message,
+                        ),
                         Err(message) => state.status_message = Some(message),
                     }
                 }
@@ -260,29 +281,43 @@ pub fn handle_key(
         return;
     }
     match key.code {
-        KeyCode::Up => settings.move_field(-1),
-        KeyCode::Down => settings.move_field(1),
-        KeyCode::PageUp => settings.change_category(-1),
-        KeyCode::PageDown | KeyCode::Tab => settings.change_category(1),
-        KeyCode::Left => {
+        KeyCode::Tab | KeyCode::BackTab => {
+            settings.pane = match settings.pane {
+                SettingsPane::Categories => SettingsPane::Fields,
+                SettingsPane::Fields => SettingsPane::Categories,
+            };
+        }
+        KeyCode::Up => match settings.pane {
+            SettingsPane::Categories => settings.change_category(-1),
+            SettingsPane::Fields => settings.move_field(-1),
+        },
+        KeyCode::Down => match settings.pane {
+            SettingsPane::Categories => settings.change_category(1),
+            SettingsPane::Fields => settings.move_field(1),
+        },
+        KeyCode::Left if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field()
                 && adjust(&mut settings.config, field, -1)
             {
-                settings.dirty = true;
+                persist_settings(&settings.config, &settings.path, &mut state.status_message);
             }
         }
-        KeyCode::Right => {
+        KeyCode::Right if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field()
                 && adjust(&mut settings.config, field, 1)
             {
-                settings.dirty = true;
+                persist_settings(&settings.config, &settings.path, &mut state.status_message);
             }
         }
-        KeyCode::Enter => {
+        KeyCode::Enter if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field() {
                 if is_bool(field) {
                     if adjust(&mut settings.config, field, 1) {
-                        settings.dirty = true;
+                        persist_settings(
+                            &settings.config,
+                            &settings.path,
+                            &mut state.status_message,
+                        );
                     }
                 } else if field == Field::LotwPassword {
                     settings.editing = Some(settings.config.lotw.password.clone());
@@ -291,33 +326,19 @@ pub fn handle_key(
                 }
             }
         }
-        KeyCode::Char('s') => {
-            let file = ConfigFile::new(&settings.path);
-            let outcome = settings
-                .config
-                .validate()
-                .and_then(|_| file.save(&settings.config));
-            let message = match outcome {
-                Ok(()) => {
-                    settings.dirty = false;
-                    t(zh_setting, "saved to config.toml", "已保存到 config.toml").to_string()
-                }
-                Err(error) => format!("{}: {error}", t(zh_setting, "save failed", "保存失败")),
-            };
-            state.status_message = Some(message);
-        }
         KeyCode::Esc => {
-            if settings.dirty && !settings.discard_armed {
-                settings.discard_armed = true;
-                state.status_message =
-                    Some("unsaved changes: press s to save, Esc again to discard".into());
-            } else {
-                settings.discard_armed = false;
-                settings.editing = None;
-                state.screen = Screen::Dashboard;
-            }
+            settings.editing = None;
+            state.screen = Screen::Dashboard;
         }
         _ => {}
+    }
+}
+
+fn persist_settings(config: &Config, path: &Path, status: &mut Option<String>) {
+    let file = ConfigFile::new(path);
+    match config.validate().and_then(|_| file.save(config)) {
+        Ok(()) => *status = Some("saved to config.toml".into()),
+        Err(error) => *status = Some(format!("save failed: {error}")),
     }
 }
 
@@ -326,15 +347,18 @@ fn is_bool(field: Field) -> bool {
         field,
         Field::Duplex
             | Field::AutoOperator
+            | Field::AutoCq
             | Field::AutoReplyCq
             | Field::AutoReplyNewGrid
             | Field::AutoReplyNewDxcc
             | Field::ReplyToWorked
             | Field::RuleEnabled(_)
+            | Field::PrefixEnabled(_)
             | Field::ShowRx
             | Field::ShowTx
             | Field::ShowEvt
             | Field::HideWorked
+            | Field::ScriptEnabled
             | Field::LotwEnabled
             | Field::LotwAutoUpload
             | Field::LotwAutoDownload
@@ -389,6 +413,7 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
         Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
         Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
+        Field::AutoCq => t(zh, "Auto CQ", "自动 CQ").into(),
         Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
         Field::AutoReplyNewGrid => t(zh, "Reply new grid", "回复新网格").into(),
         Field::AutoReplyNewDxcc => t(zh, "Reply new DXCC", "回复新 DXCC").into(),
@@ -408,6 +433,23 @@ pub fn label(field: Field, zh: bool) -> String {
             t(zh, "rule", "规则"),
             t(zh, "weight", "权重")
         ),
+        Field::PrefixEnabled(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "enabled", "启用")
+        ),
+        Field::PrefixList(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "list", "前缀列表")
+        ),
+        Field::PrefixDelta(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "delta", "加减分")
+        ),
+        Field::ScriptEnabled => t(zh, "Lua script", "Lua 脚本").into(),
+        Field::ScriptPath => t(zh, "Lua script file", "Lua 脚本文件").into(),
         Field::WorkedCallsPath => t(zh, "Worked calls file", "已通联呼号文件").into(),
         Field::WorkedGridsPath => t(zh, "Worked grids file", "已通联网格文件").into(),
         Field::RunLogDir => t(zh, "Run log dir", "运行日志目录").into(),
@@ -462,6 +504,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::TxOffsetHz => format!("{:.0}", config.tx.tx_offset_hz),
         Field::Amplitude => config.tx.amplitude.to_string(),
         Field::AutoOperator => config.behavior.auto_operator.to_string(),
+        Field::AutoCq => config.behavior.auto_cq.to_string(),
         Field::AutoReplyCq => config.behavior.auto_reply_cq.to_string(),
         Field::AutoReplyNewGrid => config.behavior.auto_reply_new_grid.to_string(),
         Field::AutoReplyNewDxcc => config.behavior.auto_reply_new_dxcc.to_string(),
@@ -473,6 +516,11 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::MinScore => format!("{:.1}", config.auto_reply.min_score),
         Field::RuleEnabled(index) => config.auto_reply.rules[index].enabled.to_string(),
         Field::RuleWeight(index) => format!("{:.1}", config.auto_reply.rules[index].weight),
+        Field::PrefixEnabled(index) => config.auto_reply.prefix_rules[index].enabled.to_string(),
+        Field::PrefixList(index) => config.auto_reply.prefix_rules[index].prefixes.join(","),
+        Field::PrefixDelta(index) => format!("{:.1}", config.auto_reply.prefix_rules[index].delta),
+        Field::ScriptEnabled => config.auto_reply.script_enabled.to_string(),
+        Field::ScriptPath => config.auto_reply.script_path.clone(),
         Field::WorkedCallsPath => config.reporting.worked_calls_path.clone(),
         Field::WorkedGridsPath => config.reporting.worked_grids_path.clone(),
         Field::RunLogDir => config.logging.run_log_dir.clone(),
@@ -595,6 +643,19 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
                 rule.weight += direction as f32;
             }
         }
+        Field::PrefixEnabled(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.enabled = !rule.enabled;
+            }
+        }
+        Field::PrefixDelta(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.delta += direction as f32;
+            }
+        }
+        Field::ScriptEnabled => {
+            config.auto_reply.script_enabled = !config.auto_reply.script_enabled;
+        }
         Field::RunKeepDays => {
             config.logging.run_keep_days =
                 (config.logging.run_keep_days as i64 + direction).max(1) as u32
@@ -617,6 +678,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::Duplex => config.radio.duplex = !config.radio.duplex,
         Field::AutoOperator => config.behavior.auto_operator = !config.behavior.auto_operator,
+        Field::AutoCq => config.behavior.auto_cq = !config.behavior.auto_cq,
         Field::AutoReplyCq => config.behavior.auto_reply_cq = !config.behavior.auto_reply_cq,
         Field::AutoReplyNewGrid => {
             config.behavior.auto_reply_new_grid = !config.behavior.auto_reply_new_grid
@@ -719,6 +781,21 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
                 rule.weight = parse_f32(trimmed)?;
             }
         }
+        Field::PrefixList(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.prefixes = trimmed
+                    .split(',')
+                    .map(|prefix| prefix.trim().to_ascii_uppercase())
+                    .filter(|prefix| !prefix.is_empty())
+                    .collect();
+            }
+        }
+        Field::PrefixDelta(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.delta = parse_f32(trimmed)?;
+            }
+        }
+        Field::ScriptPath => config.auto_reply.script_path = trimmed.to_string(),
         Field::RunKeepDays => config.logging.run_keep_days = parse_u32(trimmed)?,
         Field::RunMemLines => {
             config.logging.run_memory_lines =
@@ -753,7 +830,13 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _ui_config: &UiC
 
 fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
-    let block = panel(t(zh, "SECTIONS", "配置分类"), Color::Cyan);
+    let focused = state.settings.pane == SettingsPane::Categories;
+    let title = if focused {
+        t(zh, "▶ Sections", "▶ 配置分类")
+    } else {
+        t(zh, "  Sections", "  配置分类")
+    };
+    let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
     let inner = block.inner(area);
     let start = state
         .settings
@@ -787,13 +870,13 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
 
 fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
+    let focused = state.settings.pane == SettingsPane::Fields;
     let title = format!(
-        "{}  ({}: {})",
-        category_label(state.settings.category, zh),
-        t(zh, "dirty", "未保存"),
-        state.settings.dirty
+        "{} {}",
+        if focused { "▶" } else { " " },
+        category_label(state.settings.category, zh)
     );
-    let block = panel(&title, Color::Yellow);
+    let block = panel(&title, if focused { Color::Yellow } else { Color::Gray });
     let inner = block.inner(area);
     let fields = state.settings.fields();
     let visible = inner.height as usize;
@@ -838,6 +921,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         && row < hits.settings_categories.y + hits.settings_categories.height
     {
         let clicked = hits.settings_categories_start + (row - hits.settings_categories.y) as usize;
+        state.settings.pane = SettingsPane::Categories;
         state.settings.select_category_index(clicked);
         return;
     }
@@ -848,6 +932,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         && row < hits.settings_fields.y + hits.settings_fields.height
     {
         let clicked = hits.settings_fields_start + (row - hits.settings_fields.y) as usize;
+        state.settings.pane = SettingsPane::Fields;
         state.settings.select_field_index(clicked);
     }
 }
