@@ -76,17 +76,12 @@ $ ./target/release/xtws-tui
 
 ## 操作流程
 
-- 解码结果按时间分隔显示在频段活动区；分隔行不可选中，左侧为时隙信息，UTC 时间靠右。
-- 发射槽按 WSJT-X 顺序排列：TX1 回复+网格、TX2 信号报告、TX3 R 报告、TX4 RR73、TX5 73、TX6 CQ，并随当前 QSO 自动填入，当前生效槽标记 `← current`。
-- 对方在奇数时隙发来则在偶数时隙回复，反之亦然。
-- 手动选中的 TX 槽只是临时选择：到下一个时隙边界或发送后会回到 QSO 当前生效槽。时隙前段仍有足够时间完整发一帧时手动发射立即执行，否则提示过晚并放弃。
-- 手动回复、手动发射或手动 CQ 会关闭自动操作员；自动回复只在自动操作员开启且 QSO 空闲时运行。
-- FT4 使用 7.5 秒时隙，界面时间、ADIF 记录和分隔行都跟随当前协议。
-- QSO 完成后写入 ADIF、更新已通联呼号/网格，并按配置触发 LoTW。
+- 收信区选中一行按 `Enter` 回复；发送区按 WSJT-X 的 TX1–TX6 顺序自动填入内容，也可选中后按 `Enter` 发送。
+- 手动回复、手动发射或手动 CQ 会关闭自动操作员；QSO 完成后写入 ADIF 并按配置触发 LoTW。
 
 ## LoTW
 
-设置 `lotw.enabled = true`，并填写 `username`、`password`、`station_location` 和 `tqsl_path`；TQSL 中需已配置证书与台站位置。F3 中 `u` 签名并上传所选日期日志，`d` 下载确认记录；`auto_upload` / `auto_download` 在每个 QSO 后后台串行执行，避免并发写文件。上传结果必须包含 `.UPL. accepted`，下载内容必须是有效 ADIF 而非 HTML 页面。
+设置 `lotw.enabled = true` 并填写 `username`、`password`、`station_location`、`tqsl_path`；TQSL 中需已配置证书与台站位置。在 F3 按 `u` 上传当天日志，按 `d` 下载确认记录。
 
 ## Lua 评分脚本
 
@@ -113,15 +108,12 @@ end
 
 `context` 字段：`my_call`、`my_grid`、`protocol`、`snr`、`distance_km`（网格无效为 nil）、`dxcc`（未知为 nil）、`is_new_call`、`is_new_grid`、`is_new_dxcc`、`worked_before`。
 
-脚本每个时隙批量启动一次独立的 `lua` 进程：每个候选有指令预算，整批限时 800ms，出错或超时只记录日志，该候选仍按内置分数处理。注释可直接使用 UTF-8 中文。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
+脚本由系统 `lua` 执行，出错或超时回退内置分数；注释可直接使用 UTF-8 中文。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
 
 ## 终端界面
 
-- `./xtws-tui` 启动 TUI；`./xtws-tui --no-tui`（或 stdout 不是终端时）把每条解码结果按行写到 stdout，诊断信息写到 stderr。
-- 最小支持 60x24；宽度小于 80 列时仪表盘退化为单栏，80–99 列为精简双栏，100 列以上显示完整的 收信/发信/通联/电台 布局。
-- `NO_COLOR=1` 禁用颜色但保留布局、加粗与反显选中；不支持真彩色的终端自动降到 16/256 色。
-- 选中行使用 `❯` 指针，当前发射槽标记 `← current`，布尔开关显示 `enabled`/`disabled`，空列表显示简短提示。
-- 文本框输入聚焦时全局 `q` 不触发。
+- `./xtws-tui` 启动 TUI；`--no-tui` 把解码结果写到 stdout；`--wav <file>` 可离线解码 12 kHz 16-bit WAV。
+- 最小 60x24，界面随宽度自适应；支持 `NO_COLOR` 与 16/256 色降级。
 
 ## 性能
 
@@ -133,8 +125,7 @@ end
 
 - **顶栏显示 `RIG --`**：rigctld 未启动或地址错误，后台线程会自动重连。
 - **没有声音 / 设备打不开**：将 `audio.backend` 改为 `"alsa"`，把 `aplay -l` / `arecord -l` 的设备名填入 `audio.soundcard_input` / `_output`。
-- **带噪输入解不出码**：降低输入增益或换更干净的设备；程序会做轻度高通与峰值归一化，但无法恢复已经削波的音频。
-- **FT4 不解码**：确认 `frequency.protocol = "FT4"`，FT4 与 FT8 解码器各自独立。
+- **带噪输入解不出码**：降低输入增益或换更干净的设备。
 - **启动时 Lua 被禁用**：安装 Lua 5.4 并确保 `lua` 在 `PATH` 中，同时检查 `script_path` 文件存在。
 
 ## License
