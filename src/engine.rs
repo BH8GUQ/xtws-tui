@@ -53,7 +53,6 @@ struct RigRequest {
 #[derive(Clone)]
 pub struct RigHandle {
     sender: mpsc::Sender<RigRequest>,
-    endpoint: String,
 }
 
 impl RigHandle {
@@ -64,14 +63,7 @@ impl RigHandle {
         thread::spawn(move || {
             run_worker(worker_radio, initial_frequency_hz, initial_mode, receiver);
         });
-        Self {
-            sender,
-            endpoint: format!("{}:{}", radio.network_host, radio.network_port),
-        }
-    }
-
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        Self { sender }
     }
 
     pub fn set_frequency_hz(&self, frequency_hz: u64) -> Result<(), RigError> {
@@ -280,10 +272,12 @@ mod tests {
             seen
         });
 
-        let mut radio = RadioConfig::default();
-        radio.network_host = "127.0.0.1".into();
-        radio.network_port = port;
-        radio.reconnect_delay_ms = 50;
+        let radio = RadioConfig {
+            network_host: "127.0.0.1".into(),
+            network_port: port,
+            reconnect_delay_ms: 50,
+            ..Default::default()
+        };
         let rig = RigHandle::spawn(&radio, 14_074_000, RigMode::DataUpper);
         for _ in 0..40 {
             if rig.set_frequency_hz(21_074_000).is_ok() {

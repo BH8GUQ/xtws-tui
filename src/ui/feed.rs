@@ -5,7 +5,6 @@
 
 use mfsk_core::msg::decoded::Decoded;
 use std::collections::HashSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct UiFeed {
     pub freq_mhz: f64,
@@ -31,25 +30,6 @@ pub struct DecodeTag {
 impl UiFeed {
     pub fn new(freq_mhz: f64, mode: String) -> Self {
         Self { freq_mhz, mode }
-    }
-
-    /// Returns the amateur band label for the configured frequency.
-    pub fn band(&self) -> String {
-        band_from_freq_mhz(self.freq_mhz)
-    }
-
-    /// Builds the header shown at the top of the TUI.
-    pub fn header(&self, now: SystemTime) -> String {
-        let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let rem = secs % 86_400;
-        format!(
-            "{:02}:{:02}:{:02} UTC | {} {} | q quit  d start CQ  ↑↓ select  ←→ pane  Enter reply",
-            rem / 3600,
-            (rem % 3600) / 60,
-            rem % 60,
-            self.band(),
-            self.mode
-        )
     }
 }
 
@@ -162,32 +142,31 @@ pub fn tag_line_for_work_status(
         .map(|s| s.to_string());
     let dxcc = dxcc_prefix_for_call(&call);
 
-    if !is_cq {
-        if let Some(w) = working {
-            if w == call {
-                return Some(DecodeTag {
-                    label: "Working".into(),
-                    color_key: ColorKey::Working,
-                });
-            }
-        }
+    if !is_cq
+        && let Some(w) = working
+        && w == call
+    {
+        return Some(DecodeTag {
+            label: "Working".into(),
+            color_key: ColorKey::Working,
+        });
     }
 
-    if let Some(ref d) = dxcc {
-        if !worked_dxcc.contains(d) {
-            return Some(DecodeTag {
-                label: "NEW dx".into(),
-                color_key: ColorKey::NewDxcc,
-            });
-        }
+    if let Some(ref d) = dxcc
+        && !worked_dxcc.contains(d)
+    {
+        return Some(DecodeTag {
+            label: "NEW dx".into(),
+            color_key: ColorKey::NewDxcc,
+        });
     }
-    if let Some(ref g) = grid {
-        if !worked_grids.contains(g) {
-            return Some(DecodeTag {
-                label: "NEW grid".into(),
-                color_key: ColorKey::NewGrid,
-            });
-        }
+    if let Some(ref g) = grid
+        && !worked_grids.contains(g)
+    {
+        return Some(DecodeTag {
+            label: "NEW grid".into(),
+            color_key: ColorKey::NewGrid,
+        });
     }
     if !worked.contains(&call) {
         return Some(DecodeTag {

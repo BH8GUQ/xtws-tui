@@ -163,10 +163,8 @@ pub fn handle_key(
         }
         KeyCode::Char('p') => {
             logs.paused = !logs.paused;
-            state.status_message = Some(format!(
-                "{}",
-                if logs.paused { "paused" } else { "resumed" }
-            ));
+            state.status_message =
+                Some((if logs.paused { "paused" } else { "resumed" }).to_string());
         }
         KeyCode::Char('e') => {
             let message = match logs.export() {

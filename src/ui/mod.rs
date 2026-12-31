@@ -8,7 +8,10 @@ pub mod log_view;
 pub mod settings;
 
 use crate::config::{Config, UiConfig};
-use crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyModifiers, MouseEvent,
+    MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -69,15 +72,30 @@ impl RigView {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct HitRects {
+    pub rx_list: Rect,
+    pub tx_list: Rect,
+    pub rig_freq: Rect,
+    pub rig_mode: Rect,
+    pub auto_panel: Rect,
+    pub settings_fields: Rect,
+    pub settings_fields_start: usize,
+    pub settings_categories: Rect,
+    pub settings_categories_start: usize,
+}
+
 pub struct UiState {
     pub left_lines: Vec<UiLine>,
     pub right_lines: Vec<UiLine>,
     pub left_cursor: usize,
     pub left_scroll: usize,
-    pub right_cursor: usize,
-    pub right_scroll: usize,
     pub focus: Focus,
     pub my_call: String,
+    pub my_grid: String,
+    pub dx_call: Option<String>,
+    pub tx_slot: usize,
+    pub hit_rects: HitRects,
     pub pending: Option<(String, u64)>,
     pub pending_cq: bool,
     pub render_gen: u64,
@@ -85,7 +103,6 @@ pub struct UiState {
     pub should_quit: bool,
     pub screen: Screen,
     pub rig: RigView,
-    pub ptt_on: bool,
     pub auto_enabled: bool,
     pub auto_last_decision: Option<String>,
     pub status_message: Option<String>,
@@ -100,10 +117,12 @@ impl UiState {
             right_lines: Vec::new(),
             left_cursor: 0,
             left_scroll: 0,
-            right_cursor: 0,
-            right_scroll: 0,
             focus: Focus::Left,
             my_call,
+            my_grid: config.station.grid.clone(),
+            dx_call: None,
+            tx_slot: 0,
+            hit_rects: HitRects::default(),
             pending: None,
             pending_cq: false,
             render_gen: 0,
@@ -124,7 +143,6 @@ impl UiState {
                 input: None,
                 last_error: None,
             },
-            ptt_on: false,
             auto_enabled: config.behavior.auto_operator,
             auto_last_decision: None,
             status_message: None,
@@ -149,7 +167,6 @@ impl UiState {
     }
 
     pub fn set_right_lines(&mut self, raw: Vec<(String, Option<DecodeTag>, Option<u64>)>) {
-        let at_bottom = self.right_cursor + 1 >= self.right_lines.len();
         self.right_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
@@ -159,7 +176,6 @@ impl UiState {
                 slot_index,
             })
             .collect();
-        self.right_cursor = clamp_cursor(&self.right_lines, at_bottom, self.right_cursor);
         self.render_gen += 1;
     }
 }
@@ -183,7 +199,7 @@ pub fn run_tui(
 ) -> io::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     let tick = Duration::from_millis(u64::from(ui_config.refresh_ms.max(30)));
@@ -207,17 +223,49 @@ pub fn run_tui(
             break Ok(());
         }
         if event::poll(tick)? {
-            if let event::Event::Key(key) = event::read()? {
-                let mut guard = state.lock().unwrap();
-                handle_key(&mut guard, &mut terminal, key);
+            match event::read()? {
+                event::Event::Key(key) => {
+                    let mut guard = state.lock().unwrap();
+                    handle_key(&mut guard, &mut terminal, key);
+                }
+                event::Event::Mouse(mouse) => {
+                    let mut guard = state.lock().unwrap();
+                    handle_mouse(&mut guard, mouse);
+                }
+                _ => {}
             }
         }
     };
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    )?;
     terminal.show_cursor()?;
     result
+}
+
+fn handle_mouse(state: &mut UiState, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => match state.screen {
+            Screen::Dashboard => move_selection(state, true),
+            Screen::Settings => state.settings.move_field(-1),
+            Screen::Logs => state.logs.scroll = state.logs.scroll.saturating_sub(3),
+        },
+        MouseEventKind::ScrollDown => match state.screen {
+            Screen::Dashboard => move_selection(state, false),
+            Screen::Settings => state.settings.move_field(1),
+            Screen::Logs => state.logs.scroll = state.logs.scroll.saturating_add(3),
+        },
+        MouseEventKind::Down(_) => match state.screen {
+            Screen::Dashboard => dashboard::handle_mouse(state, mouse.column, mouse.row),
+            Screen::Settings => settings::handle_mouse(state, mouse.column, mouse.row),
+            Screen::Logs => {}
+        },
+        _ => {}
+    }
 }
 
 fn handle_key(
@@ -245,6 +293,8 @@ fn handle_key(
 
 fn dashboard_key(state: &mut UiState, key: KeyEvent) {
     match key.code {
+        KeyCode::Left => state.focus = Focus::Left,
+        KeyCode::Right => state.focus = Focus::Right,
         KeyCode::Tab => {
             state.focus = if state.focus == Focus::Left {
                 Focus::Right
@@ -255,14 +305,15 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
         KeyCode::Up => move_selection(state, true),
         KeyCode::Down => move_selection(state, false),
         KeyCode::Enter if state.focus == Focus::Left => {
-            if let Some(line) = state.left_lines.get(state.left_cursor) {
-                if let (Some(call), Some(slot)) = (
+            if let Some(line) = state.left_lines.get(state.left_cursor)
+                && let (Some(call), Some(slot)) = (
                     feed::extract_reply_call_from_line(&line.text, &state.my_call),
                     line.slot_index,
-                ) {
-                    state.pending = Some((call.clone(), slot));
-                    state.status_message = Some(format!("queued reply to {call}"));
-                }
+                )
+            {
+                state.pending = Some((call.clone(), slot));
+                state.dx_call = Some(call.clone());
+                state.status_message = Some(format!("queued reply to {call}"));
             }
         }
         KeyCode::Char('c') => {
@@ -285,10 +336,7 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             state.rig.step_index = (state.rig.step_index + 1) % RIG_STEPS_HZ.len();
             state.status_message = Some(format!("tuning step {} Hz", state.rig.step_hz()));
         }
-        KeyCode::Char('f') => {
-            state.rig.input = Some(String::new());
-            state.status_message = Some("enter frequency in kHz, Enter to apply".into());
-        }
+        KeyCode::Char('f') => begin_frequency_input(state),
         KeyCode::Char('m') => cycle_rig_mode(state),
         KeyCode::Char(digit)
             if state.rig.input.is_some() && (digit.is_ascii_digit() || digit == '.') =>
@@ -304,12 +352,12 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
         }
         KeyCode::Enter if state.rig.input.is_some() => {
             let text = state.rig.input.take().unwrap_or_default();
-            match text.parse::<f64>() {
-                Ok(khz) if khz > 0.0 => {
-                    state.rig.pending_frequency_hz = Some((khz * 1000.0).round() as u64);
-                    state.status_message = Some(format!("set rig to {:.1} kHz", khz));
+            match parse_mhz(&text) {
+                Some(hz) => {
+                    state.rig.pending_frequency_hz = Some(hz);
+                    state.status_message = Some(format!("set rig to {:.4} MHz", hz as f64 / 1e6));
                 }
-                _ => state.status_message = Some(format!("invalid frequency '{text}'")),
+                None => state.status_message = Some(format!("invalid frequency '{text}'")),
             }
         }
         KeyCode::Esc => state.rig.input = None,
@@ -318,22 +366,41 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
 }
 
 fn move_selection(state: &mut UiState, upward: bool) {
-    let lines = match state.focus {
-        Focus::Left => &state.left_lines,
-        Focus::Right => &state.right_lines,
-    };
-    let cursor = match state.focus {
-        Focus::Left => &mut state.left_cursor,
-        Focus::Right => &mut state.right_cursor,
-    };
-    if lines.is_empty() {
+    if state.focus == Focus::Right {
+        const TX_SLOTS: usize = 6;
+        state.tx_slot = if upward {
+            state.tx_slot.saturating_sub(1)
+        } else {
+            (state.tx_slot + 1).min(TX_SLOTS - 1)
+        };
+        return;
+    }
+    if state.left_lines.is_empty() {
         return;
     }
     if upward {
-        *cursor = cursor.saturating_sub(1);
+        state.left_cursor = state.left_cursor.saturating_sub(1);
     } else {
-        *cursor = (*cursor + 1).min(lines.len() - 1);
+        state.left_cursor = (state.left_cursor + 1).min(state.left_lines.len() - 1);
     }
+}
+
+pub fn begin_frequency_input(state: &mut UiState) {
+    let current = state
+        .rig
+        .frequency_hz
+        .map(|hz| format!("{:.4}", hz as f64 / 1e6))
+        .unwrap_or_default();
+    state.rig.input = Some(current);
+    state.status_message = Some("frequency in MHz (e.g. 21.074), Enter applies".into());
+}
+
+pub fn parse_mhz(text: &str) -> Option<u64> {
+    let value: f64 = text.trim().parse().ok()?;
+    if !(0.1..=500.0).contains(&value) {
+        return None;
+    }
+    Some((value * 1_000_000.0).round() as u64)
 }
 
 fn step_rig_frequency(state: &mut UiState, direction: i64) {
@@ -345,7 +412,7 @@ fn step_rig_frequency(state: &mut UiState, direction: i64) {
     state.rig.pending_frequency_hz = Some(next);
 }
 
-fn cycle_rig_mode(state: &mut UiState) {
+pub fn cycle_rig_mode(state: &mut UiState) {
     const MODES: [&str; 4] = ["Data/Pkt", "USB", "LSB", "None"];
     let current = state.rig.mode.clone().unwrap_or_default();
     let index = match current.as_str() {
@@ -375,17 +442,79 @@ fn draw(
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
         ])
         .split(area);
     draw_header(frame, chunks[0], state, feed, config);
+    draw_toolbar(frame, chunks[1], state);
     match state.screen {
-        Screen::Dashboard => dashboard::draw(frame, chunks[1], state, ui_config),
-        Screen::Settings => settings::draw(frame, chunks[1], state, ui_config),
-        Screen::Logs => log_view::draw(frame, chunks[1], state, config),
+        Screen::Dashboard => dashboard::draw(frame, chunks[2], state, ui_config),
+        Screen::Settings => settings::draw(frame, chunks[2], state, ui_config),
+        Screen::Logs => log_view::draw(frame, chunks[2], state, config),
     }
-    draw_footer(frame, chunks[2], state);
+    draw_footer(frame, chunks[3], state);
+}
+
+fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
+    let nav = [
+        ("F1 Dashboard", Screen::Dashboard),
+        ("F2 Settings", Screen::Settings),
+        ("F3 Logs", Screen::Logs),
+    ];
+    let mut spans = Vec::new();
+    for (label, screen) in nav {
+        let active = state.screen == screen;
+        let style = if active {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Black).bg(Color::Gray)
+        };
+        spans.push(Span::styled(format!(" {} ", label), style));
+        spans.push(Span::raw(" "));
+    }
+    let actions: &[(&str, &str)] = match state.screen {
+        Screen::Dashboard => &[
+            ("← RX", "focus"),
+            ("→ TX", "focus"),
+            ("Enter Reply", ""),
+            ("c CQ", ""),
+            ("a Auto", ""),
+            ("+/- Tune", ""),
+            ("s Step", ""),
+            ("f MHz", ""),
+            ("m Mode", ""),
+            ("q Quit", ""),
+        ],
+        Screen::Settings => &[
+            ("↑↓ Field", ""),
+            ("←→ Change", ""),
+            ("Enter Edit", ""),
+            ("s Save", ""),
+            ("Esc Back", ""),
+        ],
+        Screen::Logs => &[
+            ("↑↓ Scroll", ""),
+            ("←→ File", ""),
+            ("/ Filter", ""),
+            ("t Follow", ""),
+            ("p Pause", ""),
+            ("e Export", ""),
+            ("Esc Back", ""),
+        ],
+    };
+    for (label, _) in actions {
+        spans.push(Span::styled(
+            format!(" {} ", label),
+            Style::default().fg(Color::White).bg(Color::Blue),
+        ));
+        spans.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_header(
@@ -393,12 +522,12 @@ fn draw_header(
     area: Rect,
     state: &UiState,
     feed: &UiFeed,
-    config: &Config,
+    _config: &Config,
 ) {
     let frequency = match &state.rig.input {
-        Some(buffer) => format!("{} kHz_", buffer),
+        Some(buffer) => format!("{} MHz_", buffer),
         None => match state.rig.frequency_hz {
-            Some(hz) => format!("{:.3} MHz", hz as f64 / 1e6),
+            Some(hz) => format!("{:.4} MHz", hz as f64 / 1e6),
             None => format!("{:.3} MHz", feed.freq_mhz),
         },
     };
@@ -409,6 +538,11 @@ fn draw_header(
     };
     let mode = state.rig.mode.clone().unwrap_or_else(|| feed.mode.clone());
     let auto = if state.auto_enabled { "AUTO" } else { "MANUAL" };
+    let focus = if state.focus == Focus::Left {
+        "< RX"
+    } else {
+        "TX >"
+    };
     let line = Line::from(vec![
         Span::styled(
             " XTWS ",
@@ -417,18 +551,16 @@ fn draw_header(
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" {} {}  ", state.my_call, config.station.grid)),
+        Span::raw(format!(" {} {}  ", state.my_call, state.my_grid)),
         Span::styled(
             format!(" {frequency} "),
             Style::default().fg(Color::Black).bg(Color::Green),
         ),
-        Span::raw(format!(
-            " {}  {}  {}  {}",
-            mode,
-            rig_state,
-            auto,
-            format_utc_clock()
-        )),
+        Span::raw(format!(" {}  {}  {}  {}  ", mode, rig_state, auto, focus)),
+        Span::styled(
+            format!("{}  ", format_utc_clock()),
+            Style::default().fg(Color::White),
+        ),
         Span::styled(
             format!("  [{}]", state.rig.endpoint),
             Style::default().fg(Color::DarkGray),
@@ -438,20 +570,15 @@ fn draw_header(
 }
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
-    let hints = match state.screen {
-        Screen::Dashboard => {
-            " F1 Dash  F2 Config  F3 Logs  Enter Reply  c CQ  a Auto  +/- Freq  s Step  f Set  m Mode  q Quit"
-        }
-        Screen::Settings => {
-            " F1 Dash  F2 Config  F3 Logs  ↑↓ Field  ←→ Change  Enter Edit  s Save  Esc Back"
-        }
-        Screen::Logs => {
-            " F1 Dash  F2 Config  F3 Logs  ↑↓ Scroll  ←→ File  / Filter  t Follow  p Pause  e Export  Esc Back"
-        }
-    };
-    let status = state.status_message.clone().unwrap_or_default();
+    let status = state
+        .status_message
+        .clone()
+        .unwrap_or_else(|| "ready".to_string());
     let line = Line::from(vec![
-        Span::styled(hints, Style::default().fg(Color::Black).bg(Color::DarkGray)),
+        Span::styled(
+            " status ",
+            Style::default().fg(Color::Black).bg(Color::DarkGray),
+        ),
         Span::raw(" "),
         Span::styled(status, Style::default().fg(Color::Yellow)),
     ]);
@@ -480,4 +607,18 @@ pub fn panel(title: &str, color: Color) -> Block<'static> {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_frequency_in_mhz() {
+        assert_eq!(parse_mhz("21.074"), Some(21_074_000));
+        assert_eq!(parse_mhz(" 14.074 "), Some(14_074_000));
+        assert_eq!(parse_mhz("abc"), None);
+        assert_eq!(parse_mhz("9999"), None);
+        assert_eq!(parse_mhz("0"), None);
+    }
 }

@@ -69,14 +69,6 @@ impl RunLog {
         self.push(slot_index, false, &format!("EVT {} {}", kind, detail))
     }
 
-    pub fn memory_snapshot(&self) -> Vec<String> {
-        self.memory.iter().cloned().collect()
-    }
-
-    pub fn memory_len(&self) -> usize {
-        self.memory.len()
-    }
-
     fn push(&mut self, slot_index: u64, parity: bool, body: &str) -> std::io::Result<()> {
         let now = SystemTime::now();
         let today = day_number(now);
@@ -107,10 +99,10 @@ impl RunLog {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some(day) = parse_day_from_path(&path) {
-                if day < cutoff {
-                    let _ = fs::remove_file(&path);
-                }
+            if let Some(day) = parse_day_from_path(&path)
+                && day < cutoff
+            {
+                let _ = fs::remove_file(&path);
             }
         }
         Ok(())
@@ -258,10 +250,10 @@ impl QsoLog {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Some(day) = parse_qso_day_from_path(&path) {
-                if day < cutoff {
-                    let _ = fs::remove_file(&path);
-                }
+            if let Some(day) = parse_qso_day_from_path(&path)
+                && day < cutoff
+            {
+                let _ = fs::remove_file(&path);
             }
         }
         Ok(())
@@ -310,7 +302,7 @@ impl WorkedLog {
         let mut set = HashSet::new();
         if path.exists() {
             let f = fs::File::open(&path)?;
-            for line in BufReader::new(f).lines().flatten() {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
                 let t = line.trim();
                 if !t.is_empty() && !t.starts_with('#') {
                     set.insert(t.to_string());
@@ -318,10 +310,6 @@ impl WorkedLog {
             }
         }
         Ok(Self { path, set })
-    }
-
-    pub fn contains(&self, call: &str) -> bool {
-        self.set.contains(call)
     }
 
     pub fn insert(&mut self, call: &str) -> std::io::Result<()> {

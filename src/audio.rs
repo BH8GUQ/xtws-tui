@@ -16,8 +16,6 @@ pub enum AudioError {
     NoOutputDevice,
     /// No input device could be found.
     NoInputDevice,
-    /// A named device was not present in the system.
-    DeviceNotFound(String),
     /// No usable output config was negotiated.
     NoOutputConfig,
     /// No usable input config was negotiated.
@@ -37,7 +35,6 @@ impl std::fmt::Display for AudioError {
         match self {
             Self::NoOutputDevice => write!(f, "no output device available"),
             Self::NoInputDevice => write!(f, "no input device available"),
-            Self::DeviceNotFound(n) => write!(f, "device '{}' not found", n),
             Self::NoOutputConfig => write!(f, "no usable output config"),
             Self::NoInputConfig => write!(f, "no usable input config"),
             Self::BuildStream(e) => write!(f, "failed to build stream: {}", e),
@@ -71,17 +68,17 @@ impl AudioIo {
         };
         let available: Vec<HostId> = cpal::available_hosts();
         for id in candidates {
-            if available.contains(&id) {
-                if let Ok(host) = cpal::host_from_id(id) {
-                    let name = match id {
-                        HostId::PulseAudio => "pulse",
-                        HostId::Alsa => "alsa",
-                    };
-                    return Ok(Self {
-                        host,
-                        host_name: name,
-                    });
-                }
+            if available.contains(&id)
+                && let Ok(host) = cpal::host_from_id(id)
+            {
+                let name = match id {
+                    HostId::PulseAudio => "pulse",
+                    HostId::Alsa => "alsa",
+                };
+                return Ok(Self {
+                    host,
+                    host_name: name,
+                });
             }
         }
         Err(AudioError::NoBackend(preferred.to_string()))
@@ -145,10 +142,10 @@ impl AudioIo {
 
         let start = Instant::now();
         while !*done.lock().unwrap() {
-            if let Some(ref c) = cancel {
-                if c.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
+            if let Some(ref c) = cancel
+                && c.load(Ordering::Relaxed)
+            {
+                return Ok(());
             }
             if start.elapsed() > timeout {
                 return Err(AudioError::Timeout);
@@ -297,24 +294,6 @@ impl AudioIo {
             buffer_size: BufferSize::Fixed(2048),
         })
     }
-
-    pub fn list_input_devices(&self) -> Result<Vec<String>, AudioError> {
-        Ok(self
-            .host
-            .input_devices()
-            .map_err(|_| AudioError::NoInputDevice)?
-            .filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
-            .collect())
-    }
-
-    pub fn list_output_devices(&self) -> Result<Vec<String>, AudioError> {
-        Ok(self
-            .host
-            .output_devices()
-            .map_err(|_| AudioError::NoOutputDevice)?
-            .filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
-            .collect())
-    }
 }
 
 pub struct CaptureStream {
@@ -332,10 +311,6 @@ impl CaptureStream {
 
     pub fn rate(&self) -> u32 {
         self.rate
-    }
-
-    pub fn buffered(&self) -> usize {
-        self.buffer.lock().unwrap().len()
     }
 }
 
