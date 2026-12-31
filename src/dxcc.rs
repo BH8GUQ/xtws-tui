@@ -45,7 +45,7 @@ Sri Lanka: 4S
 Nepal: 9N
 Bhutan: A5
 Thailand: HS,E2
-Vietnam: 3W,8P
+Vietnam: 3W
 Cambodia: XU
 Laos: XW
 Myanmar: XY,XZ
@@ -89,13 +89,13 @@ Liechtenstein: HB0
 Austria: OE
 Denmark: OU,OV,OW,OX,OZ,5P,5Q
 Norway: LA,LB,LC,LD,LE,LF,LG,LH,LI,LJ,LK,LL,LM,LN
-Sweden: SA,SB,SC,SD,SE,SF,SG,SH,SI,SJ,SK,SL,SM,SN,SO,7S,8S
+Sweden: SA,SB,SC,SD,SE,SF,SG,SH,SI,SJ,SK,SL,SM,7S,8S
 Finland: OF,OG,OH,OI
 Iceland: TF
-Poland: HF,HG,HH,HI,HJ,HK,HM,HN,HO,HP,HQ,HR,HS,HT,HU,HV,HW,HX,HY,3Z,SN,SO,SP,SQ,SR,SS,ST,SU,SV,SW,SX,SY,SZ
+Poland: HF,3Z,SN,SO,SP,SQ,SR
 Czech Republic: OK,OL
 Slovakia: OM
-Hungary: HA
+Hungary: HA,HG
 Romania: YO,YP,YQ,YR
 Bulgaria: LZ
 Greece: J4,SV,SX,SY,SZ
@@ -165,9 +165,9 @@ Chile: CA,CB,CC,CD,CE,XQ,XR
 Uruguay: CV,CX
 Paraguay: ZP
 Bolivia: CP
-Peru: OA,OB,OC,OD,4T
+Peru: OA,OB,OC,4T
 Ecuador: HC,HD
-Colombia: HJ,HK,5J,5K
+Colombia: HK,5J,5K
 Venezuela: YV,YW,YY,YZ,4M
 Guyana: 8R
 Suriname: PZ
@@ -367,5 +367,48 @@ USA: K,W
         let t = table();
         assert_eq!(t.entity_for_call("ja1abc"), Some("Japan"));
         assert_eq!(t.entity_for_call("ZZ9ZZZ"), None);
+    }
+
+    #[test]
+    fn default_table_has_unique_prefixes() {
+        let mut seen = std::collections::HashMap::new();
+        for raw in super::DEFAULT_DXCC_TABLE.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, prefixes) = line.split_once(':').expect("table line has colon");
+            for prefix in prefixes.split(',') {
+                let prefix = prefix.trim().to_uppercase();
+                assert!(!prefix.is_empty(), "empty prefix in {name}");
+                if let Some(previous) = seen.insert(prefix.clone(), name.trim().to_string()) {
+                    panic!("duplicate prefix {prefix}: {previous} and {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_table_maps_key_prefixes() {
+        let t = super::DxccTable::parse(super::DEFAULT_DXCC_TABLE);
+        let cases = [
+            ("HP1ABC", "Panama"),
+            ("HR1ABC", "Honduras"),
+            ("HV1ABC", "Vatican City"),
+            ("SV1ABC", "Greece"),
+            ("SX1ABC", "Greece"),
+            ("SY1ABC", "Greece"),
+            ("SZ1ABC", "Greece"),
+            ("SU1ABC", "Egypt"),
+            ("ST1ABC", "Sudan"),
+            ("8P1ABC", "Barbados"),
+            ("OD1ABC", "Lebanon"),
+            ("SN1ABC", "Poland"),
+            ("SO1ABC", "Poland"),
+            ("SP1ABC", "Poland"),
+        ];
+        for (call, expected) in cases {
+            assert_eq!(t.entity_for_call(call), Some(expected), "call {call}");
+        }
     }
 }

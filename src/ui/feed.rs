@@ -41,9 +41,17 @@ pub fn to_me_tag() -> DecodeTag {
     }
 }
 
+fn slot_duration_ms(protocol: &str) -> u64 {
+    if protocol.eq_ignore_ascii_case("FT4") {
+        7_500
+    } else {
+        15_000
+    }
+}
+
 /// Formats the separator line used between decoded slots in the UI feed.
 pub fn format_divider_line(slot_index: u64, freq_mhz: f64, mode: &str) -> String {
-    let secs = slot_index * 15;
+    let secs = slot_index.saturating_mul(slot_duration_ms(mode)) / 1000;
     let days = secs / 86_400;
     let rem = secs % 86_400;
     let (y, m, d) = civil_from_days(days as i64);
@@ -83,8 +91,15 @@ pub fn format_tx_line(slot_index: u64, freq_hz: f32, text: &str) -> String {
 }
 
 /// Converts a slot index into the HHMMSS timestamp used by the UI.
+///
+/// Kept for compatibility; defaults to the 15 second FT8 slot.
 pub fn format_slot_hms(slot_index: u64) -> String {
-    let secs = slot_index * 15;
+    format_slot_hms_for(slot_index, "FT8")
+}
+
+/// Converts a slot index into HHMMSS using the protocol's slot duration.
+pub fn format_slot_hms_for(slot_index: u64, protocol: &str) -> String {
+    let secs = slot_index.saturating_mul(slot_duration_ms(protocol)) / 1000;
     let rem = secs % 86_400;
     format!("{:02}{:02}{:02}", rem / 3600, (rem % 3600) / 60, rem % 60)
 }
@@ -110,11 +125,26 @@ pub fn extract_reply_call_from_line(line: &str, my_call: &str) -> Option<String>
     if p.len() < 2 {
         return None;
     }
+    let index = if p[0] == "CQ" {
+        // Skip CQ modifiers such as "CQ DX CALL GRID" or "CQ NA CALL GRID".
+        let mut candidate = 1;
+        while candidate < p.len() && is_cq_modifier(p[candidate]) {
+            candidate += 1;
+        }
+        candidate
+    } else {
+        1
+    };
+    let call = *p.get(index)?;
     // Skip our own outbound messages, where the sender sits in the second field.
-    if p[1] == my_call {
+    if call == my_call {
         return None;
     }
-    Some(p[1].to_string())
+    Some(call.to_string())
+}
+
+fn is_cq_modifier(token: &str) -> bool {
+    matches!(token, "CQ" | "DX" | "NA" | "EU" | "AS" | "AF" | "SA" | "OC")
 }
 
 /// Tags a decoded line with work-state metadata (NewCall, NewGrid, Working).
@@ -186,18 +216,20 @@ fn is_maidenhead_grid(s: &str) -> bool {
         "RR73" | "RRR" | "73" => return false,
         _ => {}
     }
-    if s.starts_with('R') && s.len() <= 4 {
-        return false;
-    }
-    if (s.starts_with('+') || s.starts_with('-')) && s.len() <= 3 {
-        return false;
-    }
     let b = s.as_bytes();
-    b.len() >= 4
-        && (b'A'..=b'R').contains(&b[0])
-        && (b'A'..=b'R').contains(&b[1])
-        && b[2].is_ascii_digit()
-        && b[3].is_ascii_digit()
+    if b.len() != 4 && b.len() != 6 {
+        return false;
+    }
+    if !(b'A'..=b'R').contains(&b[0]) || !(b'A'..=b'R').contains(&b[1]) {
+        return false;
+    }
+    if !b[2].is_ascii_digit() || !b[3].is_ascii_digit() {
+        return false;
+    }
+    if b.len() == 6 && (!(b'A'..=b'X').contains(&b[4]) || !(b'A'..=b'X').contains(&b[5])) {
+        return false;
+    }
+    true
 }
 
 /// Returns the DXCC entity name for `call` via the loaded prefix table.
@@ -251,4 +283,60 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divider_uses_protocol_slot_length() {
+        let ft8 = format_divider_line(4, 14.074, "FT8");
+        assert!(ft8.contains("- 00:01:00 UTC - 20m - FT8"));
+        let ft4 = format_divider_line(8, 14.080, "FT4");
+        assert!(ft4.contains("- 00:01:00 UTC - 20m - FT4"));
+    }
+
+    #[test]
+    fn slot_hms_respects_protocol_and_keeps_compat() {
+        assert_eq!(format_slot_hms(4), "000100");
+        assert_eq!(format_slot_hms_for(4, "FT8"), "000100");
+        assert_eq!(format_slot_hms_for(8, "FT4"), "000100");
+        assert_eq!(format_slot_hms_for(8, "ft4"), "000100");
+    }
+
+    #[test]
+    fn reply_call_skips_cq_modifiers() {
+        let line = "081200 -12 0.4 1500 ~ CQ DX JA1ABC PM95";
+        assert_eq!(
+            extract_reply_call_from_line(line, "BH8GUQ"),
+            Some("JA1ABC".into())
+        );
+        let plain = "081200 -12 0.4 1500 ~ CQ JA1ABC PM95";
+        assert_eq!(
+            extract_reply_call_from_line(plain, "BH8GUQ"),
+            Some("JA1ABC".into())
+        );
+        let directed = "081200 -12 0.4 1500 ~ BH8GUQ JA1ABC -10";
+        assert_eq!(
+            extract_reply_call_from_line(directed, "BH8GUQ"),
+            Some("JA1ABC".into())
+        );
+        let own = "081200 -12 0.4 1500 ~ JA1ABC BH8GUQ -10";
+        assert_eq!(extract_reply_call_from_line(own, "BH8GUQ"), None);
+    }
+
+    #[test]
+    fn maidenhead_grid_is_strict_4_or_6_chars() {
+        assert!(is_maidenhead_grid("OM89"));
+        assert!(is_maidenhead_grid("RO89"));
+        assert!(is_maidenhead_grid("OM89ab".to_uppercase().as_str()));
+        assert!(!is_maidenhead_grid("OM89abc"));
+        assert!(!is_maidenhead_grid("OM8"));
+        assert!(!is_maidenhead_grid("OM89a"));
+        assert!(!is_maidenhead_grid("RR73"));
+        assert!(!is_maidenhead_grid("R1"));
+        assert!(!is_maidenhead_grid("ZZ89"));
+        assert!(!is_maidenhead_grid("OM89ZZ"));
+    }
 }

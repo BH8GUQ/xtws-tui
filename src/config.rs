@@ -958,8 +958,17 @@ impl ConfigFile {
     }
 
     pub fn save(&self, config: &Config) -> ConfigResult<()> {
-        let existing = fs::read_to_string(&self.path).unwrap_or_default();
-        let mut document: DocumentMut = existing.parse().unwrap_or_else(|_| DocumentMut::new());
+        let mut document = if self.path.exists() {
+            let existing = fs::read_to_string(&self.path)?;
+            existing.parse::<DocumentMut>().map_err(|error| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("parse existing config: {error}"),
+                )
+            })?
+        } else {
+            DocumentMut::new()
+        };
         write_station(&mut document, &config.station);
         write_radio(&mut document, &config.radio);
         write_frequency(&mut document, &config.frequency);
@@ -973,9 +982,23 @@ impl ConfigFile {
         write_ui(&mut document, &config.ui);
         write_lotw(&mut document, &config.lotw);
         write_test(&mut document, &config.test);
-        fs::write(&self.path, document.to_string())?;
+        let rendered = document.to_string();
+        let temp_path = sibling_temp_path(&self.path);
+        fs::write(&temp_path, rendered)?;
+        if let Err(error) = fs::rename(&temp_path, &self.path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error.into());
+        }
         Ok(())
     }
+}
+
+fn sibling_temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    path.with_file_name(format!(".{}.{}.tmp", name, std::process::id()))
 }
 
 fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
@@ -1005,6 +1028,7 @@ fn set_float(table: &mut Table, key: &str, number: f64) {
 
 fn write_station(document: &mut DocumentMut, station: &StationConfig) {
     let table = section(document, "station");
+    table.remove("call");
     set_str(table, "callsign", &station.callsign);
     set_str(table, "grid", &station.grid);
     set_int(table, "iaru_region", i64::from(station.iaru_region));
@@ -1044,6 +1068,8 @@ fn write_frequency(document: &mut DocumentMut, frequency: &FrequencyConfig) {
 
 fn write_audio(document: &mut DocumentMut, audio: &AudioConfig) {
     let table = section(document, "audio");
+    table.remove("input");
+    table.remove("output");
     set_str(table, "backend", &audio.backend);
     match &audio.soundcard_input {
         Some(v) => set_str(table, "soundcard_input", v),
@@ -1116,7 +1142,7 @@ fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
         array.push(item);
     }
     if auto_reply.rules.is_empty() {
-        table.remove("rules");
+        table["rules"] = value(toml_edit::Array::new());
     } else {
         table["rules"] = Item::ArrayOfTables(array);
     }
@@ -1133,7 +1159,7 @@ fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
         prefix_array.push(item);
     }
     if auto_reply.prefix_rules.is_empty() {
-        table.remove("prefix_rules");
+        table["prefix_rules"] = value(toml_edit::Array::new());
     } else {
         table["prefix_rules"] = Item::ArrayOfTables(prefix_array);
     }
@@ -1158,7 +1184,7 @@ fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
         script_array.push(item);
     }
     if auto_reply.script_rules.is_empty() {
-        table.remove("script_rules");
+        table["script_rules"] = value(toml_edit::Array::new());
     } else {
         table["script_rules"] = Item::ArrayOfTables(script_array);
     }

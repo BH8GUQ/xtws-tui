@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// Time between keying PTT and starting the TX audio.
 pub const PTT_LEAD_TIME: Duration = Duration::from_millis(60);
 /// Time between the end of TX audio and releasing PTT.
-pub const PTT_TAIL_TIME: Duration = Duration::from_millis(60);
+pub const PTT_TAIL_TIME: Duration = Duration::from_millis(120);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const WORKER_TICK: Duration = Duration::from_millis(250);
 const TX_PLAY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -46,6 +46,7 @@ enum RigReply {
 
 struct RigRequest {
     kind: RigRequestKind,
+    sent_at: Instant,
     reply: mpsc::SyncSender<Result<RigReply, RigError>>,
 }
 
@@ -98,6 +99,7 @@ impl RigHandle {
         self.sender
             .send(RigRequest {
                 kind,
+                sent_at: Instant::now(),
                 reply: reply_tx,
             })
             .map_err(|_| RigError::ConnectionLost)?;
@@ -124,23 +126,59 @@ fn run_worker(
     };
     let mut client: Option<RigctldClient> = None;
     let mut next_connect = Instant::now();
+    let mut ptt_keyed = false;
     let reconnect_delay = Duration::from_millis(radio.reconnect_delay_ms);
 
     loop {
         if client.is_none() && Instant::now() >= next_connect {
-            client = connect_and_apply(&radio, &desired).ok();
-            if client.is_none() {
-                next_connect = Instant::now() + reconnect_delay;
+            match connect_and_apply(&radio, &desired) {
+                Ok(connection) => {
+                    client = Some(connection);
+                    ptt_keyed = false;
+                }
+                Err(_) => {
+                    next_connect = Instant::now() + reconnect_delay;
+                }
             }
         }
         match receiver.recv_timeout(WORKER_TICK) {
             Ok(request) => {
+                let stale = request.sent_at.elapsed() > COMMAND_TIMEOUT;
+                let is_ptt_release = matches!(request.kind, RigRequestKind::SetPtt(false));
+                if stale && !is_ptt_release {
+                    let _ = request
+                        .reply
+                        .send(Err(RigError::Io("stale rig request".into())));
+                    continue;
+                }
+                let is_ptt_key = matches!(request.kind, RigRequestKind::SetPtt(true));
                 let reply = answer_request(&mut client, &mut desired, request.kind);
-                let failed_hard =
-                    matches!(reply, Err(RigError::Io(_)) | Err(RigError::ConnectionLost));
+                if let Ok(RigReply::Unit) = &reply
+                    && is_ptt_key
+                {
+                    ptt_keyed = true;
+                }
+                if let Ok(RigReply::Unit) = &reply
+                    && is_ptt_release
+                {
+                    ptt_keyed = false;
+                }
+                let failed_hard = match &reply {
+                    Err(RigError::ConnectionLost) | Err(RigError::Io(_)) => true,
+                    Err(RigError::UnexpectedReply(_)) => true,
+                    Err(RigError::CommandRejected { .. }) => false,
+                    Err(RigError::ModeNotSupported(_)) => false,
+                    Ok(_) => false,
+                };
                 if failed_hard {
+                    if ptt_keyed && let Some(connection) = client.as_mut() {
+                        let _ = connection.set_ptt(false);
+                        ptt_keyed = false;
+                    }
                     client = None;
-                    next_connect = Instant::now() + reconnect_delay;
+                    if !matches!(reply, Err(RigError::ConnectionLost)) {
+                        next_connect = Instant::now() + reconnect_delay;
+                    }
                 }
                 let _ = request.reply.send(reply);
             }
@@ -156,6 +194,8 @@ fn connect_and_apply(
 ) -> Result<RigctldClient, RigError> {
     let mut client =
         RigctldClient::connect(&radio.network_host, radio.network_port, COMMAND_TIMEOUT)?;
+    // Release PTT first so a reconnect after an interrupted transmission is safe.
+    client.set_ptt(false)?;
     client.set_frequency_hz(desired.frequency_hz)?;
     client.set_mode(desired.mode)?;
     Ok(client)
@@ -168,9 +208,9 @@ fn answer_request(
 ) -> Result<RigReply, RigError> {
     match kind {
         RigRequestKind::SetFrequency(hz) => {
-            desired.frequency_hz = hz;
             let connection = client.as_mut().ok_or(RigError::ConnectionLost)?;
             connection.set_frequency_hz(hz)?;
+            desired.frequency_hz = hz;
             Ok(RigReply::Unit)
         }
         RigRequestKind::Frequency => {
@@ -178,9 +218,9 @@ fn answer_request(
             Ok(RigReply::Frequency(connection.frequency_hz()?))
         }
         RigRequestKind::SetMode(mode) => {
-            desired.mode = mode;
             let connection = client.as_mut().ok_or(RigError::ConnectionLost)?;
             connection.set_mode(mode)?;
+            desired.mode = mode;
             Ok(RigReply::Unit)
         }
         RigRequestKind::Mode => {
@@ -206,6 +246,9 @@ pub fn transmit_with_ptt(
     ptt_method: &str,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("shutdown requested before transmit".into());
+    }
     let use_cat = ptt_method == "CAT";
     if use_cat {
         rig.set_ptt(true).map_err(|error| error.to_string())?;
@@ -218,10 +261,26 @@ pub fn transmit_with_ptt(
         TX_PLAY_TIMEOUT,
         Some(Arc::clone(shutdown)),
     );
+    let mut release_error = None;
     if use_cat {
         thread::sleep(PTT_TAIL_TIME);
-        if let Err(error) = rig.set_ptt(false) {
-            return Err(format!("failed to release PTT: {error}"));
+        let mut released = false;
+        for attempt in 0..3 {
+            match rig.set_ptt(false) {
+                Ok(()) => {
+                    released = true;
+                    break;
+                }
+                Err(error) => {
+                    release_error = Some(format!("failed to release PTT: {error}"));
+                    if attempt < 2 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        if !released {
+            return Err(release_error.unwrap_or_else(|| "failed to release PTT".into()));
         }
     }
     playback.map_err(|error| error.to_string())
@@ -295,5 +354,68 @@ mod tests {
                 .any(|command| command.starts_with("\\set_mode PKTUSB"))
         );
         assert!(seen.contains(&"\\set_ptt 1".to_string()));
+    }
+
+    #[test]
+    fn reconnects_after_rigctld_becomes_available() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let server = thread::spawn(move || {
+            let mut listener = None;
+            for _ in 0..40 {
+                match TcpListener::bind(("127.0.0.1", port)) {
+                    Ok(l) => {
+                        listener = Some(l);
+                        break;
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            let listener = listener.expect("bind late server");
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut seen = Vec::new();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let command = line.trim().to_string();
+                seen.push(command.clone());
+                let reply: &[u8] = if command.starts_with("\\get_freq") {
+                    b"14074000\nRPRT 0\n"
+                } else if command.starts_with("\\get_mode") {
+                    b"PKTUSB\n2400\nRPRT 0\n"
+                } else {
+                    b"RPRT 0\n"
+                };
+                writer.write_all(reply).unwrap();
+                writer.flush().unwrap();
+            }
+            seen
+        });
+        let radio = RadioConfig {
+            network_host: "127.0.0.1".into(),
+            network_port: port,
+            reconnect_delay_ms: 40,
+            ..Default::default()
+        };
+        let rig = RigHandle::spawn(&radio, 14_074_000, RigMode::DataUpper);
+        let mut saw_frequency = false;
+        for _ in 0..60 {
+            if rig.frequency_hz().is_ok() {
+                saw_frequency = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        drop(rig);
+        let seen = server.join().unwrap();
+        assert!(saw_frequency, "rig should connect after server starts");
+        assert!(seen.contains(&"\\set_ptt 0".to_string()));
+        assert!(seen.contains(&"\\set_freq 14074000".to_string()));
     }
 }

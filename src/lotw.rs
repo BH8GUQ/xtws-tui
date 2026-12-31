@@ -4,11 +4,14 @@
 //! they can be unit-tested without touching a real LoTW account.
 
 use crate::config::LotwConfig;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 pub const LOTW_UPLOAD_URL: &str = "https://lotw.arrl.org/lotw/upload";
 pub const LOTW_REPORT_URL: &str = "https://lotw.arrl.org/lotwuser/lotwreport.adi";
+const TQSL_VERSION_FLAG: &str = "-v";
+const UPLOAD_ACCEPTED_MARKER: &str = ".UPL. accepted";
 
 pub struct LotwStatus {
     pub configured: bool,
@@ -19,7 +22,7 @@ pub struct LotwStatus {
 /// Checks whether the LoTW credentials and TQSL binary look usable.
 pub fn status(config: &LotwConfig) -> LotwStatus {
     let tqsl_available = Command::new(&config.tqsl_path)
-        .arg("--version")
+        .arg(TQSL_VERSION_FLAG)
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false);
@@ -49,6 +52,7 @@ pub fn sign_args(config: &LotwConfig, adif: &Path, tq8: &Path) -> Vec<String> {
 pub fn upload_args(tq8: &Path) -> Vec<String> {
     vec![
         "-sS".into(),
+        "--fail-with-body".into(),
         "--max-time".into(),
         "120".into(),
         "-F".into(),
@@ -110,6 +114,28 @@ pub fn sign_and_upload(config: &LotwConfig, adif: &Path) -> Result<String, Strin
     upload_tq8(&tq8)
 }
 
+/// Checks the LoTW upload response for the acceptance marker.
+pub fn parse_upload_response(output: &str) -> Result<String, String> {
+    let trimmed = output.trim();
+    if trimmed.contains(UPLOAD_ACCEPTED_MARKER) {
+        Ok(trimmed.to_string())
+    } else {
+        Err(format!("LoTW upload was not accepted: {trimmed}"))
+    }
+}
+
+/// Validates downloaded LoTW report content as ADIF with an `<eoh>` header.
+pub fn validate_download_content(content: &str) -> Result<(), String> {
+    let lower = content.to_ascii_lowercase();
+    if lower.contains("<html") || lower.contains("<!doctype") {
+        return Err("LoTW download returned HTML instead of ADIF".into());
+    }
+    if !lower.contains("<eoh>") {
+        return Err("LoTW download is missing ADIF <eoh>".into());
+    }
+    Ok(())
+}
+
 /// Uploads a signed `.tq8` file to LoTW.
 pub fn upload_tq8(tq8: &Path) -> Result<String, String> {
     let output = Command::new("curl")
@@ -122,7 +148,7 @@ pub fn upload_tq8(tq8: &Path) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    parse_upload_response(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// Downloads confirmed QSL records into `target` as ADIF.
@@ -147,7 +173,9 @@ pub fn download_confirmed(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(())
+    let bytes =
+        fs::read(target).map_err(|error| format!("read downloaded LoTW report: {error}"))?;
+    validate_download_content(&String::from_utf8_lossy(&bytes))
 }
 
 #[cfg(test)]
@@ -179,6 +207,48 @@ mod tests {
         let args = upload_args(Path::new("qso.adi.tq8"));
         assert!(args.contains(&"upfile=@qso.adi.tq8".to_string()));
         assert!(args.contains(&LOTW_UPLOAD_URL.to_string()));
+        assert!(args.contains(&"--fail-with-body".to_string()));
+    }
+
+    #[test]
+    fn upload_response_requires_accepted_marker() {
+        let ok = "2024/01/01 00:00:00 <url> .UPL. accepted: qso.adi.tq8";
+        assert!(parse_upload_response(ok).is_ok());
+        assert!(parse_upload_response("HTTP 500 internal error").is_err());
+        assert!(parse_upload_response("").is_err());
+    }
+
+    #[test]
+    fn download_content_requires_adif_eoh_and_rejects_html() {
+        assert!(validate_download_content("<eoh>\n<call:6>JA1ABC <eor>").is_ok());
+        assert!(validate_download_content("<html><body>login</body></html>").is_err());
+        assert!(validate_download_content("<!DOCTYPE html><html></html>").is_err());
+        assert!(validate_download_content("not adif at all").is_err());
+    }
+
+    #[test]
+    fn upload_and_download_args_include_fail_flags() {
+        let upload = upload_args(Path::new("x.tq8"));
+        assert!(upload.contains(&"--fail-with-body".to_string()));
+        let download = download_args(&config(), "2024-01-01", Path::new("lotw.adi"));
+        assert!(download.contains(&"--fail".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_checks_tqsl_version_flag() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xtws-lotw-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fake-tqsl");
+        fs::write(&path, "#!/bin/sh\n[ \"$1\" = \"-v\" ] || exit 1\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = config();
+        cfg.tqsl_path = path.display().to_string();
+        assert!(status(&cfg).tqsl_available);
+        cfg.tqsl_path = "/nonexistent/tqsl".into();
+        assert!(!status(&cfg).tqsl_available);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

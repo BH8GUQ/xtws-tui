@@ -9,8 +9,8 @@ pub mod settings;
 
 use crate::config::{Config, UiConfig};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyModifiers, MouseEvent,
-    MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, KeyCode, KeyEvent, KeyModifiers, MouseButton,
+    MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -58,7 +58,7 @@ impl Focus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Screen {
     Dashboard,
     Settings,
@@ -116,6 +116,8 @@ pub struct UiState {
     pub tx_slot: usize,
     pub hit_rects: HitRects,
     pub pending: Option<(String, u64)>,
+    pub pending_lotw: Option<String>,
+    pub mouse_enabled: bool,
     pub pending_cq: bool,
     pub tx_active: bool,
     pub tx_power_percent: u8,
@@ -151,6 +153,8 @@ impl UiState {
             tx_slot: 0,
             hit_rects: HitRects::default(),
             pending: None,
+            pending_lotw: None,
+            mouse_enabled: true,
             pending_cq: false,
             tx_active: false,
             tx_power_percent: amplitude_to_percent(config.tx.amplitude),
@@ -211,6 +215,8 @@ impl UiState {
                 slot_index,
             })
             .collect();
+        let max_scroll = self.right_lines.len().saturating_sub(1);
+        self.messages_scroll = self.messages_scroll.min(max_scroll);
         self.render_gen += 1;
     }
 }
@@ -222,7 +228,17 @@ fn clamp_cursor(lines: &[UiLine], at_bottom: bool, current: usize) -> usize {
     if at_bottom {
         return lines.iter().rposition(|line| line.selectable).unwrap_or(0);
     }
-    current.min(lines.len() - 1)
+    let current = current.min(lines.len() - 1);
+    if lines[current].selectable {
+        return current;
+    }
+    if let Some(next) = (current..lines.len()).find(|&index| lines[index].selectable) {
+        return next;
+    }
+    if let Some(previous) = (0..current).rev().find(|&index| lines[index].selectable) {
+        return previous;
+    }
+    current
 }
 
 pub fn run_tui(
@@ -234,75 +250,96 @@ pub fn run_tui(
 ) -> io::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
+        let _ = disable_raw_mode();
+        return Err(error);
+    }
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-    let tick = Duration::from_millis(u64::from(ui_config.refresh_ms.max(30)));
-
-    let result = loop {
-        if shutdown.load(Ordering::Relaxed) {
-            break Ok(());
-        }
-        let mut guard = state.lock().unwrap();
-        if guard.should_quit {
-            shutdown.store(true, Ordering::Relaxed);
-            break Ok(());
-        }
-        if guard.screen == Screen::Logs {
-            guard.logs.refresh(&config.logging.adif_log_dir);
-        }
-        let frame = terminal.draw(|ui| draw(ui, &mut guard, &feed, &ui_config, &config));
-        guard.rendered_gen = guard.render_gen;
-        let quit = guard.should_quit;
-        drop(guard);
-        if let Err(error) = frame {
-            break Err(error);
-        }
-        if quit {
-            shutdown.store(true, Ordering::Relaxed);
-            break Ok(());
-        }
-        if event::poll(tick)? {
-            match event::read()? {
-                event::Event::Key(key) => {
-                    let mut guard = state.lock().unwrap();
-                    handle_key(&mut guard, &mut terminal, key);
-                    if guard.should_quit {
-                        shutdown.store(true, Ordering::Relaxed);
-                    }
-                }
-                event::Event::Mouse(mouse) => {
-                    let mut guard = state.lock().unwrap();
-                    handle_mouse(&mut guard, mouse);
-                }
-                _ => {}
-            }
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+            return Err(error);
         }
     };
+    let tick = Duration::from_millis(u64::from(ui_config.refresh_ms.max(30)));
 
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
-    result
+    let result = (|| -> io::Result<()> {
+        loop {
+            if shutdown.load(Ordering::Relaxed) {
+                break Ok(());
+            }
+            let mut guard = state.lock().unwrap();
+            if guard.should_quit {
+                shutdown.store(true, Ordering::Relaxed);
+                break Ok(());
+            }
+            if guard.screen == Screen::Logs {
+                guard.logs.refresh(&config.logging.adif_log_dir);
+            }
+            let frame = terminal.draw(|ui| draw(ui, &mut guard, &feed, &ui_config, &config));
+            guard.rendered_gen = guard.render_gen;
+            let quit = guard.should_quit;
+            drop(guard);
+            if let Err(error) = frame {
+                break Err(error);
+            }
+            if quit {
+                shutdown.store(true, Ordering::Relaxed);
+                break Ok(());
+            }
+            if event::poll(tick)? {
+                match event::read()? {
+                    event::Event::Key(key) => {
+                        let mut guard = state.lock().unwrap();
+                        handle_key(&mut guard, &mut terminal, key);
+                        if guard.should_quit {
+                            shutdown.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    event::Event::Mouse(mouse) => {
+                        let mut guard = state.lock().unwrap();
+                        handle_mouse(&mut guard, mouse);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })();
+
+    let restore = (|| -> io::Result<()> {
+        let _ = disable_raw_mode();
+        execute!(
+            terminal.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture
+        )?;
+        terminal.show_cursor()?;
+        Ok(())
+    })();
+    match result {
+        Err(error) => Err(error),
+        Ok(()) => restore,
+    }
 }
 
 fn handle_mouse(state: &mut UiState, mouse: MouseEvent) {
+    if !state.mouse_enabled {
+        return;
+    }
     match mouse.kind {
         MouseEventKind::ScrollUp => match state.screen {
             Screen::Dashboard => move_selection(state, true),
-            Screen::Settings => state.settings.move_field(-1),
+            Screen::Settings => state.settings.scroll(-1),
             Screen::Logs => state.logs.scroll = state.logs.scroll.saturating_sub(3),
         },
         MouseEventKind::ScrollDown => match state.screen {
             Screen::Dashboard => move_selection(state, false),
-            Screen::Settings => state.settings.move_field(1),
+            Screen::Settings => state.settings.scroll(1),
             Screen::Logs => state.logs.scroll = state.logs.scroll.saturating_add(3),
         },
-        MouseEventKind::Down(_) => match state.screen {
+        MouseEventKind::Down(MouseButton::Left) => match state.screen {
             Screen::Dashboard => dashboard::handle_mouse(state, mouse.column, mouse.row),
             Screen::Settings => settings::handle_mouse(state, mouse.column, mouse.row),
             Screen::Logs => {}
@@ -329,9 +366,9 @@ fn handle_key(
         return;
     }
     match key.code {
-        KeyCode::F(1) => state.screen = Screen::Dashboard,
-        KeyCode::F(2) => state.screen = Screen::Settings,
-        KeyCode::F(3) => state.screen = Screen::Logs,
+        KeyCode::F(1) => switch_screen(state, Screen::Dashboard),
+        KeyCode::F(2) => switch_screen(state, Screen::Settings),
+        KeyCode::F(3) => switch_screen(state, Screen::Logs),
         _ => match state.screen {
             Screen::Dashboard => dashboard_key(state, key),
             Screen::Settings => settings::handle_key(state, terminal, key),
@@ -340,7 +377,32 @@ fn handle_key(
     }
 }
 
+fn switch_screen(state: &mut UiState, screen: Screen) {
+    state.screen = screen;
+    state.settings.editing = None;
+    state.rig.input = None;
+    state.logs.filter_input = None;
+}
+
 fn dashboard_key(state: &mut UiState, key: KeyEvent) {
+    if state.rig.input.is_some() {
+        match key.code {
+            KeyCode::Char(character) if character.is_ascii_digit() || character == '.' => {
+                if let Some(buffer) = state.rig.input.as_mut() {
+                    buffer.push(character);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(buffer) = state.rig.input.as_mut() {
+                    buffer.pop();
+                }
+            }
+            KeyCode::Enter => apply_frequency_input(state),
+            KeyCode::Esc => state.rig.input = None,
+            _ => {}
+        }
+        return;
+    }
     match key.code {
         KeyCode::Left => state.focus = Focus::Rx,
         KeyCode::Right => state.focus = Focus::Tx,
@@ -369,15 +431,29 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
         KeyCode::Char('c') => {
             state.pending_cq = !state.pending_cq;
             state.status_message = Some(format!(
-                "CQ {}",
-                if state.pending_cq { "on" } else { "off" }
+                "{} {}",
+                t(state.settings.config.ui.is_chinese(), "CQ", "CQ"),
+                if state.pending_cq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
             ));
         }
         KeyCode::Char('a') => {
             state.auto_enabled = !state.auto_enabled;
             state.status_message = Some(format!(
-                "auto operator {}",
-                if state.auto_enabled { "on" } else { "off" }
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "auto operator",
+                    "自动操作员"
+                ),
+                if state.auto_enabled {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
             ));
         }
         KeyCode::Char('+') | KeyCode::Char('=') => step_rig_frequency(state, 1),
@@ -489,47 +565,36 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                 }
             ));
         }
-        KeyCode::Char(digit)
-            if state.rig.input.is_some() && (digit.is_ascii_digit() || digit == '.') =>
-        {
-            if let Some(buffer) = state.rig.input.as_mut() {
-                buffer.push(digit);
-            }
-        }
-        KeyCode::Backspace if state.rig.input.is_some() => {
-            if let Some(buffer) = state.rig.input.as_mut() {
-                buffer.pop();
-            }
-        }
-        KeyCode::Enter if state.rig.input.is_some() => {
-            let text = state.rig.input.take().unwrap_or_default();
-            match parse_mhz(&text) {
-                Some(hz) => {
-                    state.rig.pending_frequency_hz = Some(hz);
-                    state.status_message = Some(format!(
-                        "{} {:.4} MHz",
-                        t(
-                            state.settings.config.ui.is_chinese(),
-                            "set rig to",
-                            "电台已切到"
-                        ),
-                        hz as f64 / 1e6
-                    ));
-                }
-                None => {
-                    state.status_message = Some(format!(
-                        "{} '{text}'",
-                        t(
-                            state.settings.config.ui.is_chinese(),
-                            "invalid frequency",
-                            "无效频率"
-                        )
-                    ))
-                }
-            }
-        }
         KeyCode::Esc => state.rig.input = None,
         _ => {}
+    }
+}
+
+fn apply_frequency_input(state: &mut UiState) {
+    let text = state.rig.input.take().unwrap_or_default();
+    match parse_mhz(&text) {
+        Some(hz) => {
+            state.rig.pending_frequency_hz = Some(hz);
+            state.status_message = Some(format!(
+                "{} {:.4} MHz",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "set rig to",
+                    "电台已切到"
+                ),
+                hz as f64 / 1e6
+            ));
+        }
+        None => {
+            state.status_message = Some(format!(
+                "{} '{text}'",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "invalid frequency",
+                    "无效频率"
+                )
+            ))
+        }
     }
 }
 
@@ -539,8 +604,9 @@ fn move_selection(state: &mut UiState, upward: bool) {
         return;
     }
     if state.focus == Focus::Messages {
+        let max_scroll = state.right_lines.len().saturating_sub(1);
         if upward {
-            state.messages_scroll = state.messages_scroll.saturating_add(1);
+            state.messages_scroll = (state.messages_scroll + 1).min(max_scroll);
         } else {
             state.messages_scroll = state.messages_scroll.saturating_sub(1);
         }
@@ -555,13 +621,28 @@ fn move_selection(state: &mut UiState, upward: bool) {
         };
         return;
     }
-    if state.left_lines.is_empty() {
+    let len = state.left_lines.len();
+    if len == 0 {
         return;
     }
+    let current = state.left_cursor.min(len - 1);
     if upward {
-        state.left_cursor = state.left_cursor.saturating_sub(1);
-    } else {
-        state.left_cursor = (state.left_cursor + 1).min(state.left_lines.len() - 1);
+        if let Some(index) = (0..current)
+            .rev()
+            .find(|&index| state.left_lines[index].selectable)
+        {
+            state.left_cursor = index;
+        }
+    } else if let Some(index) =
+        ((current + 1)..len).find(|&index| state.left_lines[index].selectable)
+    {
+        state.left_cursor = index;
+    } else if !state.left_lines[current].selectable
+        && let Some(index) = (0..current)
+            .rev()
+            .find(|&index| state.left_lines[index].selectable)
+    {
+        state.left_cursor = index;
     }
 }
 
@@ -659,9 +740,21 @@ fn draw(
 ) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        frame.render_widget(Paragraph::new("terminal too small (need >= 100x24)"), area);
+        state.hit_rects = HitRects::default();
+        state.mouse_enabled = false;
+        let zh = state.settings.config.ui.is_chinese();
+        frame.render_widget(
+            Paragraph::new(t(
+                zh,
+                "terminal too small (need >= 100x24)",
+                "终端过小（至少 100x24）",
+            )),
+            area,
+        );
         return;
     }
+    state.mouse_enabled = true;
+    state.hit_rects = HitRects::default();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -715,7 +808,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         " {label} {:>4.1}s/{slot_seconds:.1}s ",
         elapsed_ms as f64 / 1000.0
     );
-    let blocks_width = (inner.width as usize).saturating_sub(suffix.chars().count());
+    let blocks_width = (inner.width as usize).saturating_sub(display_width(&suffix));
     let filled = ((blocks_width as f64) * ratio).round() as usize;
     let filled = filled.min(blocks_width);
     let bar = format!(
@@ -762,6 +855,11 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "Enter Reply", "Enter 回复"),
             t(zh, "c CQ", "c 呼叫 CQ"),
             t(zh, "a Auto", "a 自动"),
+            t(zh, "e AutoSeq", "e 自动序列"),
+            t(zh, "r Call1st", "r 先答"),
+            t(zh, "h HoldTx", "h 锁频"),
+            t(zh, "k AutoCQ", "k 自动 CQ"),
+            t(zh, "o Parity", "o 时隙"),
             t(zh, "+/- Tune", "+/- 调谐"),
             t(zh, "s Step", "s 步进"),
             t(zh, "f MHz", "f 频率"),
@@ -785,6 +883,9 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "t Follow", "t 跟随"),
             t(zh, "p Pause", "p 暂停"),
             t(zh, "e Export", "e 导出"),
+            t(zh, "u Upload", "u 上传"),
+            t(zh, "d Download", "d 下载"),
+            t(zh, "q Quit", "q 退出"),
             t(zh, "Esc Back", "Esc 返回"),
         ],
     };
@@ -806,6 +907,24 @@ fn draw_header(
     _config: &Config,
 ) {
     let zh = state.settings.config.ui.is_chinese();
+    let clock = format_utc_clock();
+    let right_text = format!("UTC {clock}  [{}]", state.rig.endpoint);
+    let mut spans = header_left_spans(state, feed, zh);
+    let used = spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum::<usize>();
+    let right_width = display_width(&right_text);
+    let pad = usize::from(area.width).saturating_sub(used + right_width);
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(
+        right_text,
+        Style::default().fg(Color::DarkGray),
+    ));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn header_left_spans(state: &UiState, feed: &UiFeed, zh: bool) -> Vec<Span<'static>> {
     let frequency = match &state.rig.input {
         Some(buffer) => format!("{} MHz_", buffer),
         None => match state.rig.frequency_hz {
@@ -840,15 +959,7 @@ fn draw_header(
         Focus::Radio => t(zh, "RADIO", "电台"),
         Focus::Messages => t(zh, "MSG", "消息"),
     };
-    let clock = format_utc_clock();
-    let right_text = format!("UTC {clock}  [{}]", state.rig.endpoint);
-    let left_plain = format!(
-        " XTWS  {} {}  {}  {}  {}  {}  {} ",
-        state.my_call, state.my_grid, frequency, mode, rig_state, auto, focus
-    );
-    let used = display_width(&left_plain) + display_width(&right_text) + 1;
-    let pad = usize::from(area.width).saturating_sub(used);
-    let line = Line::from(vec![
+    vec![
         Span::styled(
             " XTWS ",
             Style::default()
@@ -901,10 +1012,16 @@ fn draw_header(
                 .bg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" ".repeat(pad + 1)),
-        Span::styled(right_text, Style::default().fg(Color::DarkGray)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    ]
+}
+
+#[cfg(test)]
+fn header_left_width(state: &UiState, feed: &UiFeed) -> usize {
+    let zh = state.settings.config.ui.is_chinese();
+    header_left_spans(state, feed, zh)
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum()
 }
 
 fn display_width(text: &str) -> usize {
@@ -914,13 +1031,14 @@ fn display_width(text: &str) -> usize {
 }
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
+    let zh = state.settings.config.ui.is_chinese();
     let status = state
         .status_message
         .clone()
-        .unwrap_or_else(|| "ready".to_string());
+        .unwrap_or_else(|| t(zh, "ready", "就绪").to_string());
     let line = Line::from(vec![
         Span::styled(
-            " status ",
+            format!(" {} ", t(zh, "status", "状态")),
             Style::default().fg(Color::Black).bg(Color::DarkGray),
         ),
         Span::raw(" "),
@@ -956,6 +1074,26 @@ pub fn panel(title: &str, color: Color) -> Block<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+
+    fn test_state() -> UiState {
+        let mut config = Config::default();
+        config.station.callsign = "BH8GUQ".into();
+        config.station.grid = "OM89".into();
+        UiState::new("BH8GUQ".into(), &config, "config.toml".into())
+    }
+
+    fn draw_with<F>(terminal: &mut Terminal<F>, state: &mut UiState)
+    where
+        F: ratatui::backend::Backend,
+    {
+        let config = state.settings.config.clone();
+        let ui_config = config.ui.clone();
+        let feed = UiFeed::new(config.frequency.dial_mhz, config.frequency.protocol.clone());
+        terminal
+            .draw(|frame| draw(frame, state, &feed, &ui_config, &config))
+            .unwrap();
+    }
 
     #[test]
     fn parses_frequency_in_mhz() {
@@ -964,5 +1102,166 @@ mod tests {
         assert_eq!(parse_mhz("abc"), None);
         assert_eq!(parse_mhz("9999"), None);
         assert_eq!(parse_mhz("0"), None);
+    }
+
+    #[test]
+    fn header_width_is_sum_of_actual_span_widths() {
+        let state = test_state();
+        let feed = UiFeed::new(14.074, "FT8".into());
+        let spans = header_left_spans(&state, &feed, false);
+        let expected: usize = spans.iter().map(|span| display_width(&span.content)).sum();
+        assert_eq!(header_left_width(&state, &feed), expected);
+        assert_eq!(display_width("发射"), 4);
+        assert!(expected > 0);
+    }
+
+    #[test]
+    fn switch_screen_clears_all_editing_state() {
+        let mut state = test_state();
+        state.settings.editing = Some("14.074".into());
+        state.rig.input = Some("21.0".into());
+        state.logs.filter_input = Some("ja".into());
+        switch_screen(&mut state, Screen::Logs);
+        assert_eq!(state.screen, Screen::Logs);
+        assert!(state.settings.editing.is_none());
+        assert!(state.rig.input.is_none());
+        assert!(state.logs.filter_input.is_none());
+        state.rig.input = Some("14".into());
+        switch_screen(&mut state, Screen::Dashboard);
+        assert!(state.rig.input.is_none());
+        assert_eq!(state.screen, Screen::Dashboard);
+    }
+
+    #[test]
+    fn frequency_input_consumes_only_digits_dot_backspace_enter_esc() {
+        let mut state = test_state();
+        state.focus = Focus::Rx;
+        state.rig.input = Some("14.0".into());
+        let before_cq = state.pending_cq;
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.pending_cq, before_cq);
+        assert_eq!(state.rig.input.as_deref(), Some("14.0"));
+
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE),
+        );
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.rig.input.as_deref(), Some("14.074"));
+
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        );
+        assert_eq!(state.rig.input.as_deref(), Some("14.07"));
+
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.rig.input.as_deref(), Some("14.07"));
+
+        dashboard_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(state.rig.input.is_none());
+        assert_eq!(state.rig.pending_frequency_hz, Some(14_070_000));
+
+        state.rig.input = Some("21".into());
+        dashboard_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.rig.input.is_none());
+    }
+
+    #[test]
+    fn list_movement_skips_divider_lines() {
+        let mut state = test_state();
+        state.focus = Focus::Rx;
+        state.set_left_lines(vec![
+            ("--- divider ---".into(), None, None),
+            ("line one".into(), None, None),
+            ("line two".into(), None, None),
+        ]);
+        state.left_cursor = 1;
+        move_selection(&mut state, false);
+        assert_eq!(state.left_cursor, 2);
+        state.set_left_lines(vec![
+            ("line one".into(), None, None),
+            ("--- divider ---".into(), None, None),
+            ("line two".into(), None, None),
+        ]);
+        state.left_cursor = 0;
+        move_selection(&mut state, false);
+        assert_eq!(state.left_cursor, 2);
+        move_selection(&mut state, true);
+        assert_eq!(state.left_cursor, 0);
+    }
+
+    #[test]
+    fn messages_scroll_clamps_to_list_limit() {
+        let mut state = test_state();
+        state.focus = Focus::Messages;
+        state.set_right_lines(vec![("one".into(), None, None), ("two".into(), None, None)]);
+        state.messages_scroll = 0;
+        for _ in 0..10 {
+            move_selection(&mut state, true);
+        }
+        assert_eq!(state.messages_scroll, 1);
+        state.set_right_lines(vec![("only".into(), None, None)]);
+        assert_eq!(state.messages_scroll, 0);
+    }
+
+    #[test]
+    fn dashboard_layout_100x24_has_valid_non_overlapping_hit_rects() {
+        let mut state = test_state();
+        state.focus = Focus::Rx;
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        draw_with(&mut terminal, &mut state);
+        let hits = state.hit_rects;
+        assert!(state.mouse_enabled);
+        assert!(hits.rx_list.width > 0 && hits.rx_list.height > 0);
+        assert!(hits.tx_list.width > 0 && hits.tx_list.height > 0);
+        assert!(hits.rig_freq.width > 0 && hits.rig_freq.height == 1);
+        assert!(hits.rig_mode.width > 0 && hits.rig_mode.height == 1);
+        assert!(hits.rig_power.width > 0 && hits.rig_power.height > 0);
+        assert!(!rects_overlap(hits.rig_freq, hits.rig_power));
+        assert!(!rects_overlap(hits.rig_mode, hits.rig_power));
+        assert!(!rects_overlap(hits.rig_freq, hits.rig_mode));
+        assert!(!rects_overlap(hits.rx_list, hits.tx_list));
+        assert!(hits.qso_panel.width > 0);
+        assert!(hits.tx_list.y + hits.tx_list.height <= 24);
+    }
+
+    #[test]
+    fn small_terminal_clears_hit_rects_and_disables_mouse() {
+        let mut state = test_state();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        draw_with(&mut terminal, &mut state);
+        let hits = state.hit_rects;
+        assert!(!state.mouse_enabled);
+        assert_eq!(hits.rx_list.width, 0);
+        assert_eq!(hits.rx_list.height, 0);
+        assert_eq!(hits.tx_list.width, 0);
+        assert_eq!(hits.rig_freq.width, 0);
+        assert_eq!(hits.rig_mode.width, 0);
+        assert_eq!(hits.rig_power.width, 0);
+        assert_eq!(hits.qso_panel.width, 0);
+    }
+
+    fn rects_overlap(a: Rect, b: Rect) -> bool {
+        a.width > 0
+            && a.height > 0
+            && b.width > 0
+            && b.height > 0
+            && a.x < b.x + b.width
+            && b.x < a.x + a.width
+            && a.y < b.y + b.height
+            && b.y < a.y + a.height
     }
 }

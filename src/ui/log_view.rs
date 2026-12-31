@@ -29,6 +29,9 @@ pub struct LogViewState {
     pub filter: String,
     pub filter_input: Option<String>,
     pub last_refresh: Option<PathBuf>,
+    pub last_error: Option<String>,
+    last_meta: Option<(PathBuf, u64, Option<SystemTime>)>,
+    initialized: bool,
 }
 
 impl LogViewState {
@@ -44,6 +47,9 @@ impl LogViewState {
             filter: String::new(),
             filter_input: None,
             last_refresh: None,
+            last_error: None,
+            last_meta: None,
+            initialized: false,
         }
     }
 
@@ -59,13 +65,18 @@ impl LogViewState {
             .map_while(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
-                path.is_file()
+                if !path.is_file() {
+                    return false;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                name.starts_with("qso-")
                     && path
                         .extension()
                         .and_then(|ext| ext.to_str())
-                        .map(|ext| {
-                            ext.eq_ignore_ascii_case("adi") || ext.eq_ignore_ascii_case("adif")
-                        })
+                        .map(|ext| ext.eq_ignore_ascii_case("adi"))
                         .unwrap_or(false)
             })
             .collect();
@@ -74,21 +85,37 @@ impl LogViewState {
         if self.files.is_empty() {
             self.file_index = 0;
             self.lines.clear();
+            self.last_refresh = None;
+            self.last_meta = None;
+            self.last_error = None;
+            self.initialized = false;
             return;
+        }
+        if !self.initialized {
+            self.file_index = self.files.len() - 1;
+            self.initialized = true;
         }
         if self.file_index >= self.files.len() {
             self.file_index = self.files.len() - 1;
         }
         let current = self.files[self.file_index].clone();
-        if self.last_refresh.as_ref() != Some(&current) {
+        let meta = fs::metadata(&current)
+            .ok()
+            .map(|info| (info.len(), info.modified().ok()));
+        let meta_key = meta.map(|(len, modified)| (current.clone(), len, modified));
+        let changed = self.last_refresh.as_ref() != Some(&current) || self.last_meta != meta_key;
+        if changed {
             self.last_refresh = Some(current.clone());
-            if let Ok(content) = fs::read_to_string(&current) {
-                let start = content.len().saturating_sub(MAX_LINES_MEMORY * 120);
-                let body = &content[start..];
-                self.lines = parse_adif_records(body)
-                    .iter()
-                    .map(|record| format_record(record))
-                    .collect();
+            self.last_meta = meta_key;
+            match read_log_lines(&current) {
+                Ok(lines) => {
+                    self.lines = lines;
+                    self.last_error = None;
+                }
+                Err(error) => {
+                    self.lines.clear();
+                    self.last_error = Some(error.to_string());
+                }
             }
         }
         if self.follow {
@@ -113,17 +140,23 @@ impl LogViewState {
         self.file_index =
             (self.file_index as i64 + delta).rem_euclid(self.files.len() as i64) as usize;
         self.last_refresh = None;
+        self.last_meta = None;
         self.lines.clear();
         self.scroll = 0;
     }
 
     fn export(&mut self) -> Result<PathBuf, String> {
         let directory = Path::new(&self.directory);
-        let seconds = SystemTime::now()
+        let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
-        let target = directory.join(format!("qso-export-{seconds}.txt"));
+            .as_millis();
+        let mut target = directory.join(format!("qso-export-{millis}.txt"));
+        let mut sequence = 1u32;
+        while target.exists() {
+            target = directory.join(format!("qso-export-{millis}-{sequence}.txt"));
+            sequence += 1;
+        }
         let body: String = self
             .filtered_lines()
             .into_iter()
@@ -133,6 +166,25 @@ impl LogViewState {
         fs::write(&target, body).map_err(|error| error.to_string())?;
         Ok(target)
     }
+}
+
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn read_log_lines(path: &Path) -> io::Result<Vec<String>> {
+    let content = fs::read_to_string(path)?;
+    let raw_start = content.len().saturating_sub(MAX_LINES_MEMORY * 120);
+    let start = floor_char_boundary(&content, raw_start);
+    let body = &content[start..];
+    Ok(parse_adif_records(body)
+        .iter()
+        .map(|record| format_record(record))
+        .collect())
 }
 
 /// Parses `<name:len>value` ADIF fields from a single record.
@@ -272,40 +324,26 @@ pub fn handle_key(
             });
         }
         KeyCode::Char('u') => {
-            let zh = state.settings.config.ui.is_chinese();
-            let lotw_config = state.settings.config.lotw.clone();
-            let file = state.logs.files.get(state.logs.file_index).cloned();
-            let message = match file {
-                Some(path) => match lotw::sign_and_upload(&lotw_config, &path) {
-                    Ok(reply) => format!("{} {reply}", t(zh, "LoTW upload:", "LoTW 上传:")),
-                    Err(error) => {
-                        format!("{} {error}", t(zh, "LoTW upload failed:", "LoTW 上传失败:"))
-                    }
-                },
-                None => t(zh, "no QSO file selected", "未选择通联日志文件").to_string(),
-            };
-            state.status_message = Some(message);
+            let path = logs.files.get(logs.file_index).cloned();
+            match path {
+                Some(path) => {
+                    state.pending_lotw = Some(format!("upload:{}", path.display()));
+                    state.status_message = Some(format!(
+                        "{} {}",
+                        t(zh, "LoTW upload queued:", "LoTW 上传已排队:"),
+                        path.display()
+                    ));
+                }
+                None => {
+                    state.status_message =
+                        Some(t(zh, "no QSO file selected", "未选择通联日志文件").to_string())
+                }
+            }
         }
         KeyCode::Char('d') => {
-            let zh = state.settings.config.ui.is_chinese();
-            let lotw_config = state.settings.config.lotw.clone();
-            let target =
-                PathBuf::from(&state.settings.config.logging.adif_log_dir).join("lotw-qsl.adi");
-            let message = match lotw::download_confirmed(&lotw_config, "1990-01-01", &target) {
-                Ok(()) => {
-                    state.logs.last_refresh = None;
-                    format!(
-                        "{} {}",
-                        t(zh, "LoTW downloaded to", "LoTW 已下载到"),
-                        target.display()
-                    )
-                }
-                Err(error) => format!(
-                    "{} {error}",
-                    t(zh, "LoTW download failed:", "LoTW 下载失败:")
-                ),
-            };
-            state.status_message = Some(message);
+            state.pending_lotw = Some("download".into());
+            state.status_message =
+                Some(t(zh, "LoTW download queued", "LoTW 下载已排队").to_string());
         }
         KeyCode::Char('e') => {
             let message = match logs.export() {
@@ -317,6 +355,32 @@ pub fn handle_key(
         KeyCode::Esc => state.screen = Screen::Dashboard,
         _ => {}
     }
+}
+
+/// Applies a background LoTW operation result without blocking the UI thread.
+pub fn apply_lotw_result(state: &mut UiState, result: Result<String, String>) {
+    let zh = state.settings.config.ui.is_chinese();
+    let intent = state.pending_lotw.take().unwrap_or_default();
+    let is_download = intent == "download";
+    state.status_message = Some(match result {
+        Ok(reply) => {
+            if is_download {
+                state.logs.last_refresh = None;
+                state.logs.last_meta = None;
+                format!("{} {reply}", t(zh, "LoTW downloaded to", "LoTW 已下载到"))
+            } else {
+                format!("{} {reply}", t(zh, "LoTW upload:", "LoTW 上传:"))
+            }
+        }
+        Err(error) => format!(
+            "{} {error}",
+            if is_download {
+                t(zh, "LoTW download failed:", "LoTW 下载失败:")
+            } else {
+                t(zh, "LoTW upload failed:", "LoTW 上传失败:")
+            }
+        ),
+    });
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _config: &Config) {
@@ -414,10 +478,11 @@ fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState, zh: bool) 
         .collect();
     frame.render_widget(block, area);
     if lines.is_empty() {
-        frame.render_widget(
-            Paragraph::new(t(zh, " no completed QSOs yet", " 暂无已完成的通联")),
-            inner,
-        );
+        let message = match &state.logs.last_error {
+            Some(error) => format!("{}: {error}", t(zh, "read error", "读取失败")),
+            None => t(zh, " no completed QSOs yet", " 暂无已完成的通联").to_string(),
+        };
+        frame.render_widget(Paragraph::new(message), inner);
     } else {
         frame.render_widget(Paragraph::new(lines), inner);
     }
@@ -459,5 +524,121 @@ mod tests {
         assert_eq!(view.filtered_lines().len(), 1);
         view.filter = "om89".into();
         assert_eq!(view.filtered_lines().len(), 1);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "xtws-logview-{tag}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn record(call: &str) -> String {
+        format!(
+            "<call:{}>{call} <gridsquare:4>OM89 <mode:3>FT8 <freq:8>21.07400 <qso_date:8>20261231 <time_on:6>081200 <rst_sent:3>-10 <rst_rcvd:3>-12 <eor>\n",
+            call.len()
+        )
+    }
+
+    #[test]
+    fn floor_char_boundary_steps_back_to_valid_utf8() {
+        let text = "a中b";
+        assert_eq!(floor_char_boundary(text, 0), 0);
+        assert_eq!(floor_char_boundary(text, 1), 1);
+        assert_eq!(floor_char_boundary(text, 2), 1);
+        assert_eq!(floor_char_boundary(text, 3), 1);
+        assert_eq!(floor_char_boundary(text, 4), 4);
+        assert_eq!(floor_char_boundary(text, 99), text.len());
+    }
+
+    #[test]
+    fn refresh_lists_only_qso_adif_and_selects_latest() {
+        let dir = temp_dir("list");
+        fs::write(dir.join("qso-20261230.adi"), record("BG7ABC")).unwrap();
+        fs::write(dir.join("qso-20261231.adi"), record("JA1ABC")).unwrap();
+        fs::write(dir.join("lotw-qsl.adi"), record("N0CALL")).unwrap();
+        fs::write(dir.join("other.adi"), record("N0CALL")).unwrap();
+        fs::write(dir.join("qso-notes.txt"), "ignore").unwrap();
+        let mut view = LogViewState::new(dir.to_str().unwrap());
+        view.refresh(dir.to_str().unwrap());
+        assert_eq!(view.files.len(), 2);
+        assert!(view.files.iter().all(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.starts_with("qso-"))
+                .unwrap_or(false)
+        }));
+        assert_eq!(
+            view.files[view.file_index].file_name().unwrap(),
+            "qso-20261231.adi"
+        );
+        assert_eq!(view.lines.len(), 1);
+        assert!(view.lines[0].contains("JA1ABC"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_rereads_same_file_when_size_changes_and_clears_on_error() {
+        let dir = temp_dir("reload");
+        let path = dir.join("qso-20261231.adi");
+        fs::write(&path, record("BG7ABC")).unwrap();
+        let mut view = LogViewState::new(dir.to_str().unwrap());
+        view.refresh(dir.to_str().unwrap());
+        assert_eq!(view.lines.len(), 1);
+        let mut updated = record("BG7ABC");
+        updated.push_str(&record("JA1ABC"));
+        fs::write(&path, updated).unwrap();
+        view.refresh(dir.to_str().unwrap());
+        assert_eq!(view.lines.len(), 2);
+        fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        view.refresh(dir.to_str().unwrap());
+        assert!(view.lines.is_empty());
+        assert!(view.last_error.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_names_are_unique_within_same_second() {
+        let dir = temp_dir("export");
+        let mut view = LogViewState::new(dir.to_str().unwrap());
+        view.lines = vec!["line".into()];
+        let first = view.export().unwrap();
+        let second = view.export().unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists());
+        assert!(second.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lotw_intent_is_queued_and_result_applied() {
+        let config = Config::default();
+        let mut state = UiState::new("BH8GUQ".into(), &config, "config.toml".into());
+        state.pending_lotw = Some("download".into());
+        apply_lotw_result(&mut state, Ok("lotw-qsl.adi".into()));
+        assert!(state.pending_lotw.is_none());
+        assert!(
+            state
+                .status_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("lotw-qsl.adi")
+        );
+        state.pending_lotw = Some("upload:qso.adi".into());
+        apply_lotw_result(&mut state, Err("boom".into()));
+        assert!(state.pending_lotw.is_none());
+        assert!(
+            state
+                .status_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("boom")
+        );
     }
 }

@@ -58,10 +58,14 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let audio_io = audio::AudioIo::new(&config.audio.backend).map_err(|e| e.to_string())?;
     eprintln!("audio backend: {}", audio_io.backend_name());
 
-    let mut run_log_store = logs::RunLog::new(
+    let protocol = config.frequency.protocol.clone();
+    let slot = modem::slot_for_protocol(&protocol);
+    let slot_secs = slot.as_secs_f64();
+    let mut run_log_store = logs::RunLog::new_with_slot_secs(
         PathBuf::from(&config.logging.run_log_dir),
         config.logging.run_keep_days,
         config.logging.run_memory_lines,
+        slot_secs,
     )?;
     let mut qso_log_store = logs::QsoLog::new(
         PathBuf::from(&config.logging.adif_log_dir),
@@ -75,7 +79,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let mode_upper = config.frequency.protocol.to_uppercase();
     let mode_for_ui = mode_upper.clone();
     let mode_for_adif = mode_upper.clone();
-    let freq_mhz = config.frequency.dial_mhz;
+    let mut freq_mhz = config.frequency.dial_mhz;
     let my_call = config.station.callsign.clone();
     let tx_audio_hz = config.tx.tx_offset_hz;
     let hide_worked = config.ui.hide_worked;
@@ -98,7 +102,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let poll_rig = rig.clone();
     let poll_state = Arc::clone(&state);
     let poll_shutdown = Arc::clone(&shutdown);
-    thread::spawn(move || rig_poll_loop(poll_rig, poll_state, poll_shutdown));
+    let poll_interval = Duration::from_millis(config.radio.poll_interval_ms.max(100));
+    thread::spawn(move || rig_poll_loop(poll_rig, poll_state, poll_shutdown, poll_interval));
 
     let mut worked_set: HashSet<String> = worked_calls_log.set().clone();
     let mut worked_grids: HashSet<String> = worked_grids_log.set().clone();
@@ -114,6 +119,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         config.station.grid.clone(),
         config.behavior.max_retries,
         config.behavior.auto_cq_attempts,
+        config.behavior.auto_cq,
         config.behavior.auto_reply_cq,
         config.behavior.auto_reply_new_grid,
         config.behavior.auto_reply_new_dxcc,
@@ -124,8 +130,6 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         worked_dxcc.clone(),
     );
 
-    let protocol = config.frequency.protocol.clone();
-    let slot = modem::slot_for_protocol(&protocol);
     let lua_scorer =
         if config.auto_reply.script_enabled && !config.auto_reply.script_path.trim().is_empty() {
             match lua_script::LuaScorer::load(config.auto_reply.script_path.trim()) {
@@ -174,7 +178,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         .map_err(|e| e.to_string())?;
 
     let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
-    let target_rate = config.tx.sample_rate;
+    // Decoder defaults in mfsk_core expect 12 kHz audio regardless of TX soundcard rate.
+    let target_rate = 12_000u32;
     let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
     let mem_lines = config.logging.run_memory_lines;
 
@@ -185,6 +190,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let mut last_left_slot: Option<u64> = None;
     let mut last_right_slot: Option<u64> = None;
     let mut last_sm_cq = false;
+    let mut skip_decode_slot: Option<u64> = None;
+    let (lotw_tx, lotw_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
     if !wait_until_next_slot_boundary(slot, &shutdown) {
         let _ = ui_thread.join();
@@ -209,18 +216,33 @@ fn run_application() -> Result<(), Box<dyn Error>> {
 
         let raw = capture.take();
         let rate = capture.rate();
-        let pcm = if rate != target_rate {
+        let mut pcm = if rate != target_rate {
             resample_pcm_linear(raw, rate, target_rate)
         } else {
             raw
         };
+        if pcm.len() > expected_len {
+            pcm.drain(..pcm.len() - expected_len);
+        }
+        if let Ok(guard) = state.lock()
+            && let Some(hz) = guard.rig.frequency_hz
+        {
+            freq_mhz = hz as f64 / 1_000_000.0;
+        }
+        if let Some(error) = capture.take_error() {
+            eprintln!("capture error: {error}");
+        }
 
-        if pcm.len() >= expected_len / 2 {
+        let tx_slot_was_ours = skip_decode_slot == Some(prev_index);
+        if tx_slot_was_ours {
+            skip_decode_slot = None;
+        }
+        if !tx_slot_was_ours && pcm.len() >= expected_len * 3 / 4 {
             let results = decoder.decode(&pcm);
             qso.on_decode(&results, prev_parity, prev_index);
             if auto_mode_enabled(&state) && qso.state_name() == "Idle" && !qso.is_manual_cq_active()
             {
-                let candidates = auto_reply::extract_cq_candidates(&results);
+                let candidates = auto_reply::extract_cq_candidates(&results, &my_call);
                 if !candidates.is_empty() {
                     let worked_ctx = auto_reply::WorkedContext {
                         calls: worked_set.clone(),
@@ -248,6 +270,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         }
                         qso.start_manual_qso(
                             selected.candidate.call.clone(),
+                            Some(selected.candidate.grid.clone()),
                             prev_parity,
                             prev_index,
                         );
@@ -336,6 +359,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             break;
         }
 
+        while let Ok(result) = lotw_rx.try_recv() {
+            if let Ok(mut guard) = state.lock() {
+                ui::log_view::apply_lotw_result(&mut guard, result);
+            }
+        }
         let pending = {
             let mut s = state.lock().unwrap();
             let pending_reply = s.pending.take();
@@ -343,50 +371,84 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             (pending_reply, desired_cq)
         };
         let mut cq_intent = pending.1;
-        if let (Some((call, rx_slot)), _) = pending {
-            let rx_parity = modem::slot_parity_for_index(rx_slot);
-            qso.start_manual_qso(call, rx_parity, rx_slot);
+        if let Some((call, _old_slot)) = pending.0 {
+            qso.start_manual_qso(call, None, !parity, index);
             cq_intent = false;
         }
         let manual_cq_slot_parity = config.behavior.cq_slot == 1;
         if cq_intent && !qso.is_manual_cq_active() {
-            qso.start_manual_cq(manual_cq_slot_parity);
+            qso.start_manual_cq(manual_cq_slot_parity, index);
         } else if !cq_intent && qso.is_manual_cq_active() {
             qso.stop_manual_cq();
         }
+        let lotw_intent = state
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.pending_lotw.take());
+        if let Some(intent) = lotw_intent {
+            let lotw_config = config.lotw.clone();
+            let adif_dir = PathBuf::from(&config.logging.adif_log_dir);
+            let sender = lotw_tx.clone();
+            thread::spawn(move || {
+                let result = if intent == "download" {
+                    lotw::download_confirmed(
+                        &lotw_config,
+                        "1990-01-01",
+                        &adif_dir.join("lotw-qsl.adi"),
+                    )
+                    .map(|_| "LoTW download complete".to_string())
+                } else if let Some(path) = intent.strip_prefix("upload:") {
+                    lotw::sign_and_upload(&lotw_config, &PathBuf::from(path))
+                } else {
+                    Ok("nothing to do".into())
+                };
+                let _ = sender.send(result);
+            });
+        }
         sync_cq_to_ui(&state, qso.is_manual_cq_active(), &mut last_sm_cq);
 
-        if let qso::Action::Transmit { text } = qso.next_action(parity) {
-            let (tx_enabled, tx_power) = state
-                .lock()
-                .map(|guard| (guard.tx_enabled, guard.tx_power_percent))
-                .unwrap_or((true, 50));
-            if tx_enabled {
-                let _ = capture.take();
-                TxRecorder {
-                    run_log: &mut run_log_store,
-                    right_lines: &mut right_lines,
-                    last_right_slot: &mut last_right_slot,
-                    state: &state,
-                    freq_mhz,
-                    mode: &mode_for_ui,
-                    mem_lines,
-                }
-                .record(index, parity, tx_audio_hz, &text);
-                if let Ok(mut guard) = state.lock() {
-                    guard.tx_active = true;
-                }
-                wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
+        let (tx_enabled, tx_power) = state
+            .lock()
+            .map(|guard| (guard.tx_enabled, guard.tx_power_percent))
+            .unwrap_or((true, 50));
+        if let Some(action @ qso::Action::Transmit { .. }) = qso.next_action_if(tx_enabled, parity)
+        {
+            let text = match &action {
+                qso::Action::Transmit { text } => text.clone(),
+                qso::Action::Receive => String::new(),
+            };
+            if let Ok(mut guard) = state.lock() {
+                guard.tx_active = true;
+            }
+            let played =
                 play_transmit_message(&audio_io, &rig, &config, &text, tx_power, &shutdown);
-                if let Ok(mut guard) = state.lock() {
-                    guard.tx_active = false;
+            if let Ok(mut guard) = state.lock() {
+                guard.tx_active = false;
+            }
+            match played {
+                Ok(()) => {
+                    qso.on_tx_played(&action, parity);
+                    TxRecorder {
+                        run_log: &mut run_log_store,
+                        right_lines: &mut right_lines,
+                        last_right_slot: &mut last_right_slot,
+                        state: &state,
+                        freq_mhz,
+                        mode: &mode_for_ui,
+                        mem_lines,
+                    }
+                    .record(index, parity, tx_audio_hz, &text);
+                    skip_decode_slot = Some(index);
+                    let _ = capture.take();
                 }
-                let _ = capture.take();
+                Err(error) => {
+                    eprintln!("transmit failed: {error}");
+                }
             }
         }
 
         while let Some(done) = qso.take_completed() {
-            let (date, time) = logs::slot_to_adif_dt(done.start_slot);
+            let (date, time) = logs::slot_to_adif_dt(done.start_slot, slot_secs);
             let rec = logs::QsoRecord {
                 call: done.call.clone(),
                 gridsquare: done.grid.clone(),
@@ -433,33 +495,6 @@ fn sync_cq_to_ui(state: &Arc<Mutex<ui::UiState>>, active: bool, last: &mut bool)
         state.lock().unwrap().pending_cq = active;
         *last = active;
     }
-}
-
-/// Waits for the UI render generation to catch up with the newest state update.
-fn wait_for_ui_render(
-    state: &Arc<Mutex<ui::UiState>>,
-    timeout: Duration,
-    shutdown: &Arc<AtomicBool>,
-) -> bool {
-    let target = {
-        let s = state.lock().unwrap();
-        s.render_gen
-    };
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if shutdown.load(Ordering::Relaxed) {
-            return false;
-        }
-        let done = {
-            let s = state.lock().unwrap();
-            s.rendered_gen >= target
-        };
-        if done {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    false
 }
 
 /// Waits until the next UTC slot boundary, while allowing shutdown checks every 20ms.
@@ -532,19 +567,16 @@ fn play_transmit_message(
     text: &str,
     power_percent: u8,
     shutdown: &Arc<AtomicBool>,
-) {
+) -> Result<(), String> {
     let p: Vec<&str> = text.split_whitespace().collect();
     if p.len() != 3 {
-        return;
+        return Err(format!("invalid TX message '{text}'"));
     }
-    let msg77 = match pack77(p[0], p[1], p[2]) {
-        Some(m) => m,
-        None => return,
-    };
+    let msg77 = pack77(p[0], p[1], p[2]).ok_or_else(|| format!("pack77 failed for '{text}'"))?;
     let mut tx_config = config.tx.clone();
     tx_config.amplitude = ui::amplitude_for_percent(power_percent);
     let pcm = modem::synthesize_for_protocol(&config.frequency.protocol, &msg77, &tx_config);
-    if let Err(error) = engine::transmit_with_ptt(
+    engine::transmit_with_ptt(
         rig,
         audio_io,
         &pcm,
@@ -552,12 +584,12 @@ fn play_transmit_message(
         config.audio.soundcard_output.as_deref(),
         &config.radio.ptt_method,
         shutdown,
-    ) {
-        eprintln!("transmit failed: {error}");
-    }
+    )
 }
 
 /// Uploads a freshly logged QSO to LoTW and/or downloads confirmations when enabled.
+static LOTW_LOCK: Mutex<()> = Mutex::new(());
+
 fn spawn_lotw_after_qso(config: &config::Config, rec: &logs::QsoRecord) {
     if !config.lotw.enabled || (!config.lotw.auto_upload && !config.lotw.auto_download) {
         return;
@@ -566,6 +598,7 @@ fn spawn_lotw_after_qso(config: &config::Config, rec: &logs::QsoRecord) {
     let adif_dir = PathBuf::from(&config.logging.adif_log_dir);
     let qso_date = rec.qso_date.clone();
     thread::spawn(move || {
+        let _guard = LOTW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if lotw_config.auto_upload {
             let file = adif_dir.join(format!(
                 "qso-{}-{}-{}.adi",
@@ -598,28 +631,40 @@ fn rig_poll_loop(
     rig: engine::RigHandle,
     state: Arc<Mutex<ui::UiState>>,
     shutdown: Arc<AtomicBool>,
+    poll_interval: Duration,
 ) {
-    const POLL_INTERVAL: Duration = Duration::from_millis(400);
     while !shutdown.load(Ordering::Relaxed) {
-        let (pending_frequency, pending_mode) = {
-            match state.lock() {
-                Ok(mut guard) => (
-                    guard.rig.pending_frequency_hz.take(),
-                    guard.rig.pending_mode.take(),
-                ),
-                Err(_) => break,
-            }
+        let (pending_frequency, pending_mode) = match state.lock() {
+            Ok(guard) => (
+                guard.rig.pending_frequency_hz,
+                guard.rig.pending_mode.clone(),
+            ),
+            Err(_) => break,
         };
         let mut error: Option<String> = None;
-        if let Some(hz) = pending_frequency
-            && let Err(e) = rig.set_frequency_hz(hz)
-        {
-            error = Some(e.to_string());
+        if let Some(hz) = pending_frequency {
+            match rig.set_frequency_hz(hz) {
+                Ok(()) => {
+                    if let Ok(mut guard) = state.lock()
+                        && guard.rig.pending_frequency_hz == Some(hz)
+                    {
+                        guard.rig.pending_frequency_hz = None;
+                    }
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
         }
         if let Some(mode_setting) = pending_mode {
             let mode = engine::rig_mode_from_setting(&mode_setting);
-            if let Err(e) = rig.set_mode(mode) {
-                error = Some(e.to_string());
+            match rig.set_mode(mode) {
+                Ok(()) => {
+                    if let Ok(mut guard) = state.lock()
+                        && guard.rig.pending_mode.as_deref() == Some(mode_setting.as_str())
+                    {
+                        guard.rig.pending_mode = None;
+                    }
+                }
+                Err(e) => error = Some(e.to_string()),
             }
         }
         let frequency = rig.frequency_hz();
@@ -639,9 +684,11 @@ fn rig_poll_loop(
                     rig::RigMode::None => "None".to_string(),
                 });
             }
-            guard.rig.last_error = error;
+            if error.is_some() {
+                guard.rig.last_error = error;
+            }
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(poll_interval);
     }
 }
 

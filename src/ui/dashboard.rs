@@ -28,13 +28,13 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(10),
-            Constraint::Length(8),
-            Constraint::Min(3),
+            Constraint::Min(2),
+            Constraint::Length(7),
         ])
         .split(columns[1]);
     draw_tx(frame, right_rows[0], state);
-    draw_rig(frame, right_rows[1], state);
-    draw_qso_messages(frame, right_rows[2], state);
+    draw_qso_messages(frame, right_rows[1], state, ui_config);
+    draw_rig(frame, right_rows[2], state);
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
@@ -203,18 +203,6 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
             Span::styled(format!("{message:<34}"), style),
         ]));
     }
-    if inner.height as usize > lines.len()
-        && let Some(last_tx) = state
-            .right_lines
-            .iter()
-            .rev()
-            .find(|line| line.text.contains(" TX "))
-    {
-        lines.push(Line::from(Span::styled(
-            format!(" {}: {}", t(zh, "last tx", "最近发送"), last_tx.text),
-            Style::default().fg(Color::Yellow),
-        )));
-    }
     let list_y = inner.y + 2;
     state.hit_rects.tx_list = Rect {
         x: inner.x,
@@ -311,31 +299,31 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(20), Constraint::Length(7)])
         .split(inner);
-    let power_lines = vertical_power_lines(inner.height, state.tx_power_percent);
+    let power_lines = vertical_power_lines(inner.height, state.tx_power_percent, zh);
     state.hit_rects.rig_freq = Rect {
-        x: inner.x,
+        x: columns[0].x,
         y: inner.y,
-        width: inner.width,
+        width: columns[0].width,
         height: 1,
     };
     state.hit_rects.rig_mode = Rect {
-        x: inner.x,
+        x: columns[0].x,
         y: inner.y + 1,
-        width: inner.width,
+        width: columns[0].width,
         height: 1,
     };
     state.hit_rects.rig_power = Rect {
         x: columns[1].x,
-        y: columns[1].y,
+        y: columns[1].y + 1,
         width: columns[1].width,
-        height: columns[1].height,
+        height: columns[1].height.saturating_sub(1),
     };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), columns[0]);
     frame.render_widget(Paragraph::new(power_lines), columns[1]);
 }
 
-fn vertical_power_lines(height: u16, percent: u8) -> Vec<Line<'static>> {
+fn vertical_power_lines(height: u16, percent: u8, zh: bool) -> Vec<Line<'static>> {
     let rows = height.saturating_sub(1) as usize;
     let filled = ((usize::from(percent.min(100)) * rows) as f64 / 100.0).round() as usize;
     let color = if percent > 80 {
@@ -350,7 +338,7 @@ fn vertical_power_lines(height: u16, percent: u8) -> Vec<Line<'static>> {
             format!("{:>3}% ", percent),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled("Pwr", Style::default().fg(Color::DarkGray)),
+        Span::styled(t(zh, "Pwr", "功率"), Style::default().fg(Color::DarkGray)),
     ])];
     for row in 0..rows {
         let is_filled = rows.saturating_sub(row) <= filled;
@@ -445,7 +433,7 @@ fn flags_line_two(zh: bool, state: &UiState) -> Line<'static> {
     ])
 }
 
-fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
+fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Messages;
     let title = if focused {
@@ -459,6 +447,7 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let visible = inner.height as usize;
     let max_scroll = state.right_lines.len().saturating_sub(visible);
     let scroll = state.messages_scroll.min(max_scroll);
+    state.messages_scroll = scroll;
     let end = state.right_lines.len().saturating_sub(scroll);
     let start = end.saturating_sub(visible);
     let lines: Vec<Line> = state
@@ -469,8 +458,8 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .map(|line| {
             let style = if line.text.starts_with("---") {
                 Style::default().fg(Color::DarkGray)
-            } else if line.tag.is_some() {
-                Style::default().fg(Color::Cyan)
+            } else if let Some(tag) = &line.tag {
+                Style::default().fg(color_from_key(tag.color_key, ui_config))
             } else if line.text.contains(" TX ") {
                 Style::default().fg(Color::Yellow)
             } else {
@@ -503,7 +492,18 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         let offset = (row - hits.rx_list.y) as usize;
         let index = (state.left_scroll + offset).min(state.left_lines.len().saturating_sub(1));
         if !state.left_lines.is_empty() {
-            state.left_cursor = index;
+            if state.left_lines[index].selectable {
+                state.left_cursor = index;
+            } else if let Some(next) = (state.left_scroll + offset..state.left_lines.len())
+                .find(|&candidate| state.left_lines[candidate].selectable)
+                .or_else(|| {
+                    (0..index)
+                        .rev()
+                        .find(|&candidate| state.left_lines[candidate].selectable)
+                })
+            {
+                state.left_cursor = next;
+            }
         }
         state.focus = Focus::Rx;
         return;
@@ -526,8 +526,8 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     }
     if in_rect(hits.rig_power, column, row) {
         state.focus = Focus::Radio;
-        let rows = hits.rig_power.height.saturating_sub(1).max(1) as usize;
-        let offset = row.saturating_sub(hits.rig_power.y + 1) as usize;
+        let rows = hits.rig_power.height.max(1) as usize;
+        let offset = row.saturating_sub(hits.rig_power.y) as usize;
         let from_bottom = rows.saturating_sub(offset.min(rows));
         let percent = (from_bottom * 100 / rows).min(100) as u8;
         state.tx_power_percent = percent;
@@ -573,9 +573,11 @@ pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
 }
 
 fn parse_color(text: &str) -> Color {
-    let trimmed = text.trim().trim_start_matches('#');
-    if trimmed.len() == 6
-        && let Ok(value) = u32::from_str_radix(trimmed, 16)
+    let trimmed = text.trim();
+    let hex = trimmed.trim_start_matches('#');
+    if hex.len() == 6
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && let Ok(value) = u32::from_str_radix(hex, 16)
     {
         return Color::Rgb(
             (value >> 16) as u8,
@@ -583,12 +585,26 @@ fn parse_color(text: &str) -> Color {
             (value & 0xff) as u8,
         );
     }
-    match text.to_ascii_lowercase().as_str() {
-        "cyan" => Color::Cyan,
-        "yellow" => Color::Yellow,
-        "green" => Color::Green,
+    match trimmed.to_ascii_lowercase().as_str() {
+        "reset" => Color::Reset,
+        "black" => Color::Black,
         "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
         "magenta" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "gray" | "grey" => Color::Gray,
+        "darkgray" | "darkgrey" => Color::DarkGray,
+        "lightred" => Color::LightRed,
+        "lightgreen" => Color::LightGreen,
+        "lightyellow" => Color::LightYellow,
+        "lightblue" => Color::LightBlue,
+        "lightmagenta" => Color::LightMagenta,
+        "lightcyan" => Color::LightCyan,
+        "white" => Color::White,
+        "orange" => Color::Rgb(255, 165, 0),
+        "purple" => Color::Rgb(128, 0, 128),
         _ => Color::White,
     }
 }
@@ -616,5 +632,25 @@ mod tests {
         assert_eq!(parse_color("#ff8000"), Color::Rgb(255, 128, 0));
         assert_eq!(parse_color("cyan"), Color::Cyan);
         assert_eq!(parse_color("bogus"), Color::White);
+        assert_eq!(parse_color("black"), Color::Black);
+        assert_eq!(parse_color("red"), Color::Red);
+        assert_eq!(parse_color("green"), Color::Green);
+        assert_eq!(parse_color("yellow"), Color::Yellow);
+        assert_eq!(parse_color("blue"), Color::Blue);
+        assert_eq!(parse_color("magenta"), Color::Magenta);
+        assert_eq!(parse_color("gray"), Color::Gray);
+        assert_eq!(parse_color("darkgray"), Color::DarkGray);
+        assert_eq!(parse_color("lightred"), Color::LightRed);
+        assert_eq!(parse_color("lightgreen"), Color::LightGreen);
+        assert_eq!(parse_color("lightyellow"), Color::LightYellow);
+        assert_eq!(parse_color("lightblue"), Color::LightBlue);
+        assert_eq!(parse_color("lightmagenta"), Color::LightMagenta);
+        assert_eq!(parse_color("lightcyan"), Color::LightCyan);
+        assert_eq!(parse_color("white"), Color::White);
+        assert_eq!(parse_color("reset"), Color::Reset);
+        assert_eq!(parse_color("orange"), Color::Rgb(255, 165, 0));
+        assert_eq!(parse_color("purple"), Color::Rgb(128, 0, 128));
+        assert_eq!(parse_color("  CYAN  "), Color::Cyan);
+        assert_eq!(parse_color("#zzzzzz"), Color::White);
     }
 }

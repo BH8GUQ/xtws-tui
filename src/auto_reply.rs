@@ -8,7 +8,7 @@
 use crate::config::AutoReplyConfig;
 use crate::dxcc;
 use crate::lua_script::{LuaScorer, ScriptContext};
-use crate::qso::parse_cq;
+use crate::qso::{is_maidenhead_grid, is_valid_callsign, parse_cq};
 use mfsk_core::msg::decoded::Decoded;
 use std::collections::HashSet;
 
@@ -46,18 +46,36 @@ pub struct AutoReplyOutcome {
     pub selected: Option<ScoredCandidate>,
 }
 
-/// Extracts CQ callers from one slot's decodes.
-pub fn extract_cq_candidates(decodes: &[Decoded]) -> Vec<DecodeCandidate> {
-    decodes
-        .iter()
-        .filter_map(|decoded| {
-            parse_cq(&decoded.text).map(|(call, grid)| DecodeCandidate {
-                call,
-                grid,
-                snr_db: decoded.snr_db,
-            })
-        })
-        .collect()
+/// Extracts CQ callers from one slot's decodes, excluding self and duplicates.
+pub fn extract_cq_candidates(decodes: &[Decoded], my_call: &str) -> Vec<DecodeCandidate> {
+    collect_cq_candidates(
+        decodes
+            .iter()
+            .map(|decoded| (decoded.text.as_str(), decoded.snr_db)),
+        my_call,
+    )
+}
+
+fn collect_cq_candidates<'a>(
+    decodes: impl Iterator<Item = (&'a str, f32)>,
+    my_call: &str,
+) -> Vec<DecodeCandidate> {
+    let my_call = my_call.trim().to_ascii_uppercase();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for (text, snr_db) in decodes {
+        let Some((call, grid)) = parse_cq(text) else {
+            continue;
+        };
+        if call == my_call || !is_valid_callsign(&call) || !is_maidenhead_grid(&grid) {
+            continue;
+        }
+        if !seen.insert(call.clone()) {
+            continue;
+        }
+        candidates.push(DecodeCandidate { call, grid, snr_db });
+    }
+    candidates
 }
 
 /// Scores all candidates and picks the best one above `min_score`.
@@ -187,11 +205,14 @@ fn score_candidate(
         }
     }
     if let Some(delta) = script_delta {
-        score += delta as f32;
-        items.push(ScoreItem {
-            rule_id: "lua".into(),
-            delta: delta as f32,
-        });
+        let delta = delta as f32;
+        if delta.is_finite() {
+            score += delta;
+            items.push(ScoreItem {
+                rule_id: "lua".into(),
+                delta,
+            });
+        }
     }
     ScoredCandidate {
         candidate: candidate.clone(),
@@ -199,6 +220,8 @@ fn score_candidate(
         items,
     }
 }
+
+const FLOAT_EQ_EPS: f64 = 1e-3;
 
 fn script_rule_matches(
     rule: &crate::config::ScriptRule,
@@ -208,8 +231,14 @@ fn script_rule_matches(
     let field = rule.field.trim().to_ascii_lowercase();
     let op = rule.op.trim();
     let value = rule.value.trim();
+    if field.is_empty() || op.is_empty() || value.is_empty() {
+        return false;
+    }
     match field.as_str() {
         "call" => {
+            if value.chars().any(char::is_whitespace) {
+                return false;
+            }
             let call = candidate.call.to_ascii_uppercase();
             let target = value.to_ascii_uppercase();
             match op {
@@ -221,10 +250,14 @@ fn script_rule_matches(
             }
         }
         "grid" => {
+            if value.chars().any(char::is_whitespace) {
+                return false;
+            }
             let grid = candidate.grid.to_ascii_uppercase();
             let target = value.to_ascii_uppercase();
             match op {
-                "prefix" | "==" => grid == target,
+                "prefix" => grid.starts_with(&target),
+                "==" => grid == target,
                 "contains" => grid.contains(&target),
                 "!=" => grid != target,
                 _ => false,
@@ -234,6 +267,9 @@ fn script_rule_matches(
             let Ok(threshold) = value.parse::<f64>() else {
                 return false;
             };
+            if !threshold.is_finite() {
+                return false;
+            }
             let actual = match field.as_str() {
                 "snr" => f64::from(candidate.snr_db),
                 _ => match distance_km {
@@ -246,8 +282,8 @@ fn script_rule_matches(
                 "<=" => actual <= threshold,
                 ">" => actual > threshold,
                 ">=" => actual >= threshold,
-                "==" => (actual - threshold).abs() < f64::EPSILON,
-                "!=" => (actual - threshold).abs() >= f64::EPSILON,
+                "==" => (actual - threshold).abs() < FLOAT_EQ_EPS,
+                "!=" => (actual - threshold).abs() >= FLOAT_EQ_EPS,
                 _ => false,
             }
         }
@@ -256,8 +292,11 @@ fn script_rule_matches(
 }
 
 fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
+    if !grid.is_ascii() {
+        return None;
+    }
     let chars: Vec<char> = grid.trim().to_ascii_uppercase().chars().collect();
-    if chars.len() < 4 || chars.len() == 5 || chars.len() > 6 {
+    if !matches!(chars.len(), 4 | 6 | 8) {
         return None;
     }
     let field_lon = (chars[0] as u8).checked_sub(b'A')? as f64;
@@ -267,18 +306,25 @@ fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
     }
     let digit_lon = chars[2].to_digit(10)? as f64;
     let digit_lat = chars[3].to_digit(10)? as f64;
-    let (sub_lon, sub_lat) = if chars.len() == 6 {
-        let sub_lon = (chars[4].to_ascii_lowercase() as u8).checked_sub(b'a')? as f64;
-        let sub_lat = (chars[5].to_ascii_lowercase() as u8).checked_sub(b'a')? as f64;
-        if sub_lon > 23.0 || sub_lat > 23.0 {
-            return None;
-        }
-        (sub_lon + 0.5, sub_lat + 0.5)
-    } else {
-        (0.0, 0.0)
-    };
-    let lon = -180.0 + field_lon * 20.0 + digit_lon * 2.0 + sub_lon * (2.0 / 24.0);
-    let lat = -90.0 + field_lat * 10.0 + digit_lat * 1.0 + sub_lat * (1.0 / 24.0);
+    let base_lon = -180.0 + field_lon * 20.0 + digit_lon * 2.0;
+    let base_lat = -90.0 + field_lat * 10.0 + digit_lat * 1.0;
+    if chars.len() == 4 {
+        return Some((base_lat, base_lon));
+    }
+    let sub_lon = (chars[4] as u8).checked_sub(b'A')? as f64;
+    let sub_lat = (chars[5] as u8).checked_sub(b'A')? as f64;
+    if sub_lon > 23.0 || sub_lat > 23.0 {
+        return None;
+    }
+    if chars.len() == 6 {
+        let lon = base_lon + (sub_lon + 0.5) * (2.0 / 24.0);
+        let lat = base_lat + (sub_lat + 0.5) * (1.0 / 24.0);
+        return Some((lat, lon));
+    }
+    let ext_lon = chars[6].to_digit(10)? as f64;
+    let ext_lat = chars[7].to_digit(10)? as f64;
+    let lon = base_lon + sub_lon * (2.0 / 24.0) + (ext_lon + 0.5) * (2.0 / 240.0);
+    let lat = base_lat + sub_lat * (1.0 / 24.0) + (ext_lat + 0.5) * (1.0 / 240.0);
     Some((lat, lon))
 }
 
@@ -291,7 +337,7 @@ pub fn grid_distance_km(from_grid: &str, to_grid: &str) -> Option<f64> {
     let dlat = lat2 - lat1;
     let dlon = (lon2 - lon1).to_radians();
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
-    let c = 2.0 * a.sqrt().asin();
+    let c = 2.0 * a.clamp(0.0, 1.0).sqrt().asin();
     Some(6371.0 * c)
 }
 
@@ -554,5 +600,127 @@ mod tests {
         assert!(line.contains("JA1ABC"));
         assert!(line.contains("+20(new_call)"));
         assert!(line.contains("+5(positive_snr)"));
+    }
+
+    #[test]
+    fn extracted_cq_candidates_exclude_self_invalid_and_duplicates() {
+        let decodes = [
+            ("CQ DX BH8GUQ OM89", 1.0),
+            ("CQ DX JA1ABC PM95", -2.0),
+            ("CQ TEST JA1ABC PM95", -1.0),
+            ("CQ DX W1AW BADGRID", 0.0),
+            ("CQ BY VK2XYZ QF56", 3.0),
+        ];
+        let got = collect_cq_candidates(decodes.into_iter(), "BH8GUQ");
+        let calls: Vec<&str> = got.iter().map(|c| c.call.as_str()).collect();
+        assert_eq!(calls, vec!["JA1ABC", "VK2XYZ"]);
+    }
+
+    fn script_rule(field: &str, op: &str, value: &str) -> crate::config::ScriptRule {
+        crate::config::ScriptRule {
+            enabled: true,
+            field: field.into(),
+            op: op.into(),
+            value: value.into(),
+            delta: 10.0,
+        }
+    }
+
+    #[test]
+    fn grid_prefix_and_equality_are_distinct() {
+        let candidate = candidate("JA1ABC", "PM95AA", 0.0);
+        assert!(script_rule_matches(
+            &script_rule("grid", "prefix", "PM95"),
+            &candidate,
+            None
+        ));
+        assert!(!script_rule_matches(
+            &script_rule("grid", "==", "PM95"),
+            &candidate,
+            None
+        ));
+        assert!(script_rule_matches(
+            &script_rule("grid", "==", "pm95aa"),
+            &candidate,
+            None
+        ));
+    }
+
+    #[test]
+    fn empty_or_invalid_rule_values_are_ignored() {
+        let candidate = candidate("JA1ABC", "PM95", 0.0);
+        assert!(!script_rule_matches(
+            &script_rule("grid", "prefix", ""),
+            &candidate,
+            None
+        ));
+        assert!(!script_rule_matches(
+            &script_rule("call", "prefix", " "),
+            &candidate,
+            None
+        ));
+        assert!(!script_rule_matches(
+            &script_rule("snr", ">=", "abc"),
+            &candidate,
+            None
+        ));
+        assert!(!script_rule_matches(
+            &script_rule("unknown", "==", "x"),
+            &candidate,
+            None
+        ));
+    }
+
+    #[test]
+    fn snr_equality_uses_tolerance() {
+        let candidate = candidate("JA1ABC", "PM95", 0.0);
+        assert!(script_rule_matches(
+            &script_rule("snr", "==", "0.0005"),
+            &candidate,
+            None
+        ));
+        assert!(!script_rule_matches(
+            &script_rule("snr", "==", "0.01"),
+            &candidate,
+            None
+        ));
+        assert!(script_rule_matches(
+            &script_rule("snr", "!=", "0.01"),
+            &candidate,
+            None
+        ));
+    }
+
+    #[test]
+    fn grid_to_latlon_accepts_eight_chars_and_rejects_non_ascii() {
+        let locator = grid_to_latlon("OM89AA00").expect("8-char grid");
+        assert!(locator.0.is_finite() && locator.1.is_finite());
+        assert!(grid_to_latlon("OM89AA0").is_none());
+        assert!(grid_to_latlon("OM89ÄA").is_none());
+        let far = grid_distance_km("AA00", "RR99").expect("valid grids");
+        assert!(far.is_finite());
+        assert!(grid_to_latlon("OM89").is_some());
+    }
+
+    #[test]
+    fn non_finite_lua_delta_after_f32_cast_is_dropped() {
+        let config = AutoReplyConfig {
+            min_score: 0.0,
+            rules: vec![],
+            prefix_rules: vec![],
+            distance_weight_enabled: false,
+            distance_weight_per_1000km: 0.0,
+            script_rules: vec![],
+            script_enabled: false,
+            script_path: String::new(),
+        };
+        let scored = score_candidate(
+            &config,
+            &candidate("JA1ABC", "PM95", 0.0),
+            &WorkedContext::default(),
+            Some(1e300),
+        );
+        assert_eq!(scored.score, 0.0);
+        assert!(scored.items.is_empty());
     }
 }
