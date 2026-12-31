@@ -1,6 +1,6 @@
 //! Settings screen: edit all config sections and save back to config.toml.
 
-use super::{Screen, UiState, panel};
+use super::{Screen, UiState, panel, t};
 use crate::config::{Config, ConfigFile, UiConfig};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -81,6 +81,7 @@ pub enum Field {
     ColorNewDxcc,
     ColorWorking,
     ColorWorked,
+    Chinese,
 }
 
 pub struct SettingsState {
@@ -167,6 +168,7 @@ impl SettingsState {
                 Field::ColorNewDxcc,
                 Field::ColorWorking,
                 Field::ColorWorked,
+                Field::Chinese,
             ],
         }
     }
@@ -213,6 +215,7 @@ pub fn handle_key(
     key: KeyEvent,
 ) {
     let settings = &mut state.settings;
+    let zh_setting = settings.config.ui.chinese;
     if settings.editing.is_some() {
         match key.code {
             KeyCode::Esc => settings.editing = None,
@@ -278,9 +281,9 @@ pub fn handle_key(
             let message = match outcome {
                 Ok(()) => {
                     settings.dirty = false;
-                    "saved to config.toml".to_string()
+                    t(zh_setting, "saved to config.toml", "已保存到 config.toml").to_string()
                 }
-                Err(error) => format!("save failed: {error}"),
+                Err(error) => format!("{}: {error}", t(zh_setting, "save failed", "保存失败")),
             };
             state.status_message = Some(message);
         }
@@ -313,63 +316,89 @@ fn is_bool(field: Field) -> bool {
             | Field::ShowTx
             | Field::ShowEvt
             | Field::HideWorked
+            | Field::Chinese
     )
 }
 
-pub fn label(field: Field) -> String {
+pub fn category_label(index: usize, zh: bool) -> &'static str {
+    match index {
+        0 => t(zh, "Station", "台站"),
+        1 => t(zh, "Radio", "电台"),
+        2 => t(zh, "Audio", "音频"),
+        3 => t(zh, "Frequency", "频率"),
+        4 => t(zh, "Decode", "解码"),
+        5 => t(zh, "TX", "发射"),
+        6 => t(zh, "Behavior", "行为"),
+        7 => t(zh, "Auto reply", "自动应答"),
+        8 => t(zh, "Reporting", "上报"),
+        9 => t(zh, "Logging", "日志"),
+        _ => t(zh, "UI", "界面"),
+    }
+}
+
+pub fn label(field: Field, zh: bool) -> String {
     match field {
-        Field::Callsign => "Callsign".into(),
-        Field::Grid => "Grid".into(),
-        Field::IaruRegion => "IARU region".into(),
-        Field::Rig => "Rig back-end".into(),
-        Field::Host => "rigctld host".into(),
-        Field::Port => "rigctld port".into(),
-        Field::PttMethod => "PTT method".into(),
-        Field::RadioMode => "Rig mode".into(),
-        Field::SplitOperation => "Split operation".into(),
-        Field::PollIntervalMs => "Poll interval ms".into(),
-        Field::ReconnectDelayMs => "Reconnect delay ms".into(),
-        Field::Duplex => "Duplex".into(),
-        Field::Backend => "Audio backend".into(),
-        Field::SoundcardInput => "Input device".into(),
-        Field::SoundcardOutput => "Output device".into(),
-        Field::Protocol => "Protocol".into(),
-        Field::DialMhz => "Dial frequency MHz".into(),
-        Field::LowFreqHz => "Decode low Hz".into(),
-        Field::HighFreqHz => "Decode high Hz".into(),
-        Field::SampleRate => "TX sample rate".into(),
-        Field::TxOffsetHz => "TX offset Hz".into(),
-        Field::Amplitude => "TX amplitude".into(),
-        Field::AutoOperator => "Auto operator".into(),
-        Field::AutoReplyCq => "Reply to CQ".into(),
-        Field::AutoReplyNewGrid => "Reply new grid".into(),
-        Field::AutoReplyNewDxcc => "Reply new DXCC".into(),
-        Field::ReplyToWorked => "Reply to worked".into(),
-        Field::CqSlot => "CQ slot".into(),
-        Field::MaxRetries => "Max retries".into(),
-        Field::IdleBeforeCq => "Idle slots before CQ".into(),
-        Field::AutoCqAttempts => "Auto CQ attempts".into(),
-        Field::MinScore => "Min score".into(),
-        Field::RuleEnabled(index) => format!("rule[{index}] enabled"),
-        Field::RuleWeight(index) => format!("rule[{index}] weight"),
-        Field::WorkedCallsPath => "Worked calls file".into(),
-        Field::WorkedGridsPath => "Worked grids file".into(),
-        Field::RunLogDir => "Run log dir".into(),
-        Field::RunKeepDays => "Run log keep days".into(),
-        Field::RunMemLines => "Run log memory lines".into(),
-        Field::AdifLogDir => "ADIF dir".into(),
-        Field::AdifKeepDays => "ADIF keep days".into(),
-        Field::RefreshMs => "Refresh ms".into(),
-        Field::LeftPercent => "RX pane percent".into(),
-        Field::ShowRx => "Show RX".into(),
-        Field::ShowTx => "Show TX".into(),
-        Field::ShowEvt => "Show events".into(),
-        Field::HideWorked => "Hide worked".into(),
-        Field::ColorNewCall => "Color new call".into(),
-        Field::ColorNewGrid => "Color new grid".into(),
-        Field::ColorNewDxcc => "Color new DXCC".into(),
-        Field::ColorWorking => "Color working".into(),
-        Field::ColorWorked => "Color worked".into(),
+        Field::Callsign => t(zh, "Callsign", "呼号").into(),
+        Field::Grid => t(zh, "Grid", "网格").into(),
+        Field::IaruRegion => t(zh, "IARU region", "IARU 区域").into(),
+        Field::Rig => t(zh, "Rig back-end", "电台后端").into(),
+        Field::Host => t(zh, "rigctld host", "rigctld 地址").into(),
+        Field::Port => t(zh, "rigctld port", "rigctld 端口").into(),
+        Field::PttMethod => t(zh, "PTT method", "PTT 方式").into(),
+        Field::RadioMode => t(zh, "Rig mode", "电台模式").into(),
+        Field::SplitOperation => t(zh, "Split operation", "分频方式").into(),
+        Field::PollIntervalMs => t(zh, "Poll interval ms", "轮询间隔 ms").into(),
+        Field::ReconnectDelayMs => t(zh, "Reconnect delay ms", "重连间隔 ms").into(),
+        Field::Duplex => t(zh, "Duplex", "双工").into(),
+        Field::Backend => t(zh, "Audio backend", "音频后端").into(),
+        Field::SoundcardInput => t(zh, "Input device", "输入设备").into(),
+        Field::SoundcardOutput => t(zh, "Output device", "输出设备").into(),
+        Field::Protocol => t(zh, "Protocol", "数字模式").into(),
+        Field::DialMhz => t(zh, "Dial frequency MHz", "表盘频率 MHz").into(),
+        Field::LowFreqHz => t(zh, "Decode low Hz", "解码低端 Hz").into(),
+        Field::HighFreqHz => t(zh, "Decode high Hz", "解码高端 Hz").into(),
+        Field::SampleRate => t(zh, "TX sample rate", "发射采样率").into(),
+        Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
+        Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
+        Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
+        Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
+        Field::AutoReplyNewGrid => t(zh, "Reply new grid", "回复新网格").into(),
+        Field::AutoReplyNewDxcc => t(zh, "Reply new DXCC", "回复新 DXCC").into(),
+        Field::ReplyToWorked => t(zh, "Reply to worked", "回复已通联").into(),
+        Field::CqSlot => t(zh, "CQ slot", "CQ 时隙").into(),
+        Field::MaxRetries => t(zh, "Max retries", "最大重试").into(),
+        Field::IdleBeforeCq => t(zh, "Idle slots before CQ", "空闲时隙后发 CQ").into(),
+        Field::AutoCqAttempts => t(zh, "Auto CQ attempts", "自动 CQ 次数").into(),
+        Field::MinScore => t(zh, "Min score", "最低得分").into(),
+        Field::RuleEnabled(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "rule", "规则"),
+            t(zh, "enabled", "启用")
+        ),
+        Field::RuleWeight(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "rule", "规则"),
+            t(zh, "weight", "权重")
+        ),
+        Field::WorkedCallsPath => t(zh, "Worked calls file", "已通联呼号文件").into(),
+        Field::WorkedGridsPath => t(zh, "Worked grids file", "已通联网格文件").into(),
+        Field::RunLogDir => t(zh, "Run log dir", "运行日志目录").into(),
+        Field::RunKeepDays => t(zh, "Run log keep days", "运行日志保留天数").into(),
+        Field::RunMemLines => t(zh, "Run log memory lines", "运行日志内存行数").into(),
+        Field::AdifLogDir => t(zh, "ADIF dir", "ADIF 目录").into(),
+        Field::AdifKeepDays => t(zh, "ADIF keep days", "ADIF 保留天数").into(),
+        Field::RefreshMs => t(zh, "Refresh ms", "刷新间隔 ms").into(),
+        Field::LeftPercent => t(zh, "RX pane percent", "收信面板宽度 %").into(),
+        Field::ShowRx => t(zh, "Show RX", "显示收信").into(),
+        Field::ShowTx => t(zh, "Show TX", "显示发信").into(),
+        Field::ShowEvt => t(zh, "Show events", "显示事件").into(),
+        Field::HideWorked => t(zh, "Hide worked", "隐藏已通联").into(),
+        Field::ColorNewCall => t(zh, "Color new call", "新呼号颜色").into(),
+        Field::ColorNewGrid => t(zh, "Color new grid", "新网格颜色").into(),
+        Field::ColorNewDxcc => t(zh, "Color new DXCC", "新 DXCC 颜色").into(),
+        Field::ColorWorking => t(zh, "Color working", "通联中颜色").into(),
+        Field::ColorWorked => t(zh, "Color worked", "已通联颜色").into(),
+        Field::Chinese => t(zh, "Chinese UI", "中文界面").into(),
     }
 }
 
@@ -427,6 +456,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::ColorNewDxcc => config.ui.color_new_dxcc.clone(),
         Field::ColorWorking => config.ui.color_working.clone(),
         Field::ColorWorked => config.ui.color_worked.clone(),
+        Field::Chinese => config.ui.chinese.to_string(),
     }
 }
 
@@ -557,6 +587,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::ShowTx => config.ui.show_tx = !config.ui.show_tx,
         Field::ShowEvt => config.ui.show_evt = !config.ui.show_evt,
         Field::HideWorked => config.ui.hide_worked = !config.ui.hide_worked,
+        Field::Chinese => config.ui.chinese = !config.ui.chinese,
         _ => return false,
     }
     true
@@ -665,7 +696,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _ui_config: &UiC
 }
 
 fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let block = panel("SECTIONS", Color::Cyan);
+    let zh = state.settings.config.ui.chinese;
+    let block = panel(t(zh, "SECTIONS", "配置分类"), Color::Cyan);
     let inner = block.inner(area);
     let start = state
         .settings
@@ -678,17 +710,18 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .enumerate()
         .skip(start)
         .take(inner.height as usize)
-        .map(|(index, name)| {
+        .map(|(index, _)| {
+            let name = category_label(index, zh);
             if index == state.settings.category {
                 Line::from(Span::styled(
-                    format!(" > {}", name),
+                    format!(" > {name}"),
                     Style::default()
                         .fg(Color::Black)
                         .bg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ))
             } else {
-                Line::from(format!("   {}", name))
+                Line::from(format!("   {name}"))
             }
         })
         .collect();
@@ -697,9 +730,12 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
 }
 
 fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
+    let zh = state.settings.config.ui.chinese;
     let title = format!(
-        "{}  (dirty: {})",
-        CATEGORIES[state.settings.category], state.settings.dirty
+        "{}  ({}: {})",
+        category_label(state.settings.category, zh),
+        t(zh, "dirty", "未保存"),
+        state.settings.dirty
     );
     let block = panel(&title, Color::Yellow);
     let inner = block.inner(area);
@@ -719,7 +755,7 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 (Some(buffer), true) => format!("{}_", buffer),
                 _ => value(&state.settings.config, *field),
             };
-            let text = format!(" {:<24} {}", label(*field), shown);
+            let text = format!(" {:<24} {}", label(*field, zh), shown);
             if selected {
                 Line::from(Span::styled(
                     text,
@@ -780,6 +816,16 @@ mod tests {
         assert!(set_text(&mut config, Field::Port, "notaport").is_err());
         assert!(set_text(&mut config, Field::Callsign, "bh8guq").is_ok());
         assert_eq!(config.station.callsign, "BH8GUQ");
+    }
+
+    #[test]
+    fn chinese_ui_defaults_off_and_toggles() {
+        let mut config = Config::default();
+        assert!(!config.ui.chinese);
+        assert_eq!(value(&config, Field::Chinese), "false");
+        assert!(adjust(&mut config, Field::Chinese, 1));
+        assert!(config.ui.chinese);
+        assert_eq!(value(&config, Field::Chinese), "true");
     }
 
     #[test]

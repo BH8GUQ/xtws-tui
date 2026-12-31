@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Gauge, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ui::feed::{DecodeTag, UiFeed};
+
+/// Returns the text for the active UI language.
+pub fn t(zh: bool, en: &'static str, zh_text: &'static str) -> &'static str {
+    if zh { zh_text } else { en }
+}
 
 const MIN_WIDTH: u16 = 100;
 const MIN_HEIGHT: u16 = 24;
@@ -146,7 +151,7 @@ impl UiState {
             auto_enabled: config.behavior.auto_operator,
             status_message: None,
             settings: settings::SettingsState::new(config.clone(), config_path),
-            logs: log_view::LogViewState::new(&config.logging.run_log_dir),
+            logs: log_view::LogViewState::new(&config.logging.adif_log_dir),
         }
     }
 
@@ -208,8 +213,12 @@ pub fn run_tui(
             break Ok(());
         }
         let mut guard = state.lock().unwrap();
+        if guard.should_quit {
+            shutdown.store(true, Ordering::Relaxed);
+            break Ok(());
+        }
         if guard.screen == Screen::Logs {
-            guard.logs.refresh(&config.logging.run_log_dir);
+            guard.logs.refresh(&config.logging.adif_log_dir);
         }
         let frame = terminal.draw(|ui| draw(ui, &mut guard, &feed, &ui_config, &config));
         guard.rendered_gen = guard.render_gen;
@@ -219,6 +228,7 @@ pub fn run_tui(
             break Err(error);
         }
         if quit {
+            shutdown.store(true, Ordering::Relaxed);
             break Ok(());
         }
         if event::poll(tick)? {
@@ -226,6 +236,9 @@ pub fn run_tui(
                 event::Event::Key(key) => {
                     let mut guard = state.lock().unwrap();
                     handle_key(&mut guard, &mut terminal, key);
+                    if guard.should_quit {
+                        shutdown.store(true, Ordering::Relaxed);
+                    }
                 }
                 event::Event::Mouse(mouse) => {
                     let mut guard = state.lock().unwrap();
@@ -312,7 +325,14 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             {
                 state.pending = Some((call.clone(), slot));
                 state.dx_call = Some(call.clone());
-                state.status_message = Some(format!("queued reply to {call}"));
+                state.status_message = Some(format!(
+                    "{} {call}",
+                    t(
+                        state.settings.config.ui.chinese,
+                        "queued reply to",
+                        "已排队回复"
+                    )
+                ));
             }
         }
         KeyCode::Char('c') => {
@@ -333,7 +353,11 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
         KeyCode::Char('-') | KeyCode::Char('_') => step_rig_frequency(state, -1),
         KeyCode::Char('s') => {
             state.rig.step_index = (state.rig.step_index + 1) % RIG_STEPS_HZ.len();
-            state.status_message = Some(format!("tuning step {} Hz", state.rig.step_hz()));
+            state.status_message = Some(format!(
+                "{} {} Hz",
+                t(state.settings.config.ui.chinese, "tuning step", "调谐步进"),
+                state.rig.step_hz()
+            ));
         }
         KeyCode::Char('f') => begin_frequency_input(state),
         KeyCode::Char('m') => cycle_rig_mode(state),
@@ -354,9 +378,22 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             match parse_mhz(&text) {
                 Some(hz) => {
                     state.rig.pending_frequency_hz = Some(hz);
-                    state.status_message = Some(format!("set rig to {:.4} MHz", hz as f64 / 1e6));
+                    state.status_message = Some(format!(
+                        "{} {:.4} MHz",
+                        t(state.settings.config.ui.chinese, "set rig to", "电台已切到"),
+                        hz as f64 / 1e6
+                    ));
                 }
-                None => state.status_message = Some(format!("invalid frequency '{text}'")),
+                None => {
+                    state.status_message = Some(format!(
+                        "{} '{text}'",
+                        t(
+                            state.settings.config.ui.chinese,
+                            "invalid frequency",
+                            "无效频率"
+                        )
+                    ))
+                }
             }
         }
         KeyCode::Esc => state.rig.input = None,
@@ -391,7 +428,15 @@ pub fn begin_frequency_input(state: &mut UiState) {
         .map(|hz| format!("{:.4}", hz as f64 / 1e6))
         .unwrap_or_default();
     state.rig.input = Some(current);
-    state.status_message = Some("frequency in MHz (e.g. 21.074), Enter applies".into());
+    let zh = state.settings.config.ui.chinese;
+    state.status_message = Some(
+        t(
+            zh,
+            "frequency in MHz (e.g. 21.074), Enter applies",
+            "输入频率 MHz（例如 21.074），回车确认",
+        )
+        .to_string(),
+    );
 }
 
 pub fn parse_mhz(text: &str) -> Option<u64> {
@@ -404,7 +449,14 @@ pub fn parse_mhz(text: &str) -> Option<u64> {
 
 fn step_rig_frequency(state: &mut UiState, direction: i64) {
     let Some(current) = state.rig.frequency_hz else {
-        state.status_message = Some("rig frequency unknown".into());
+        state.status_message = Some(
+            t(
+                state.settings.config.ui.chinese,
+                "rig frequency unknown",
+                "未知电台频率",
+            )
+            .to_string(),
+        );
         return;
     };
     let next = (current as i64 + direction * state.rig.step_hz() as i64).max(0) as u64;
@@ -422,7 +474,10 @@ pub fn cycle_rig_mode(state: &mut UiState) {
     };
     let next = MODES[(index + 1) % MODES.len()];
     state.rig.pending_mode = Some(next.into());
-    state.status_message = Some(format!("rig mode -> {next}"));
+    state.status_message = Some(format!(
+        "{} {next}",
+        t(state.settings.config.ui.chinese, "rig mode", "电台模式")
+    ));
 }
 
 fn draw(
@@ -443,7 +498,7 @@ fn draw(
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(3),
-            Constraint::Length(1),
+            Constraint::Length(3),
             Constraint::Length(1),
         ])
         .split(area);
@@ -454,8 +509,8 @@ fn draw(
         Screen::Settings => settings::draw(frame, chunks[2], state, ui_config),
         Screen::Logs => log_view::draw(frame, chunks[2], state, config),
     }
-    draw_footer(frame, chunks[3], state);
-    draw_slot_progress(frame, chunks[4], state);
+    draw_slot_progress(frame, chunks[3], state);
+    draw_footer(frame, chunks[4], state);
 }
 
 const SLOT_SECONDS: u64 = 15;
@@ -466,38 +521,45 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         .unwrap_or_default();
     let elapsed_ms = (now.as_millis() as u64) % (SLOT_SECONDS * 1000);
     let ratio = (elapsed_ms as f64 / (SLOT_SECONDS * 1000) as f64).clamp(0.0, 1.0);
+    let zh = state.settings.config.ui.chinese;
     let (label, color) = if state.tx_active {
-        ("TX", Color::Yellow)
+        (t(zh, "TX", "发射"), Color::Yellow)
     } else {
-        ("RX", Color::Cyan)
+        (t(zh, "RX", "接收"), Color::Cyan)
     };
-    let text = format!(
-        " {label}  {:.1}s / {SLOT_SECONDS}s   {}   {}",
-        elapsed_ms as f64 / 1000.0,
-        if state.auto_enabled { "AUTO" } else { "MANUAL" },
-        if state.rig.connected {
-            "RIG OK"
-        } else {
-            "RIG --"
-        }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(color));
+    let inner = block.inner(area);
+    let suffix = format!(
+        " {label} {:>4.1}s/{SLOT_SECONDS}s ",
+        elapsed_ms as f64 / 1000.0
     );
-    let gauge = Gauge::default()
-        .gauge_style(
-            Style::default()
-                .fg(color)
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
-        .ratio(ratio)
-        .label(text);
-    frame.render_widget(gauge, area);
+    let blocks_width = (inner.width as usize).saturating_sub(suffix.chars().count());
+    let filled = ((blocks_width as f64) * ratio).round() as usize;
+    let filled = filled.min(blocks_width);
+    let bar = format!(
+        "{}{}",
+        "█".repeat(filled),
+        "░".repeat(blocks_width - filled)
+    );
+    let line = Line::from(vec![
+        Span::styled(bar, Style::default().fg(color).bg(Color::DarkGray)),
+        Span::styled(
+            suffix,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(line), inner);
 }
 
 fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
+    let zh = state.settings.config.ui.chinese;
     let nav = [
-        ("F1 Dashboard", Screen::Dashboard),
-        ("F2 Settings", Screen::Settings),
-        ("F3 Logs", Screen::Logs),
+        (t(zh, "F1 Dashboard", "F1 仪表盘"), Screen::Dashboard),
+        (t(zh, "F2 Settings", "F2 设置"), Screen::Settings),
+        (t(zh, "F3 Logs", "F3 日志"), Screen::Logs),
     ];
     let mut spans = Vec::new();
     for (label, screen) in nav {
@@ -513,37 +575,37 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         spans.push(Span::styled(format!(" {} ", label), style));
         spans.push(Span::raw(" "));
     }
-    let actions: &[(&str, &str)] = match state.screen {
-        Screen::Dashboard => &[
-            ("← RX", "focus"),
-            ("→ TX", "focus"),
-            ("Enter Reply", ""),
-            ("c CQ", ""),
-            ("a Auto", ""),
-            ("+/- Tune", ""),
-            ("s Step", ""),
-            ("f MHz", ""),
-            ("m Mode", ""),
-            ("q Quit", ""),
+    let actions: Vec<&'static str> = match state.screen {
+        Screen::Dashboard => vec![
+            t(zh, "← RX", "← 收信"),
+            t(zh, "→ TX", "→ 发信"),
+            t(zh, "Enter Reply", "Enter 回复"),
+            t(zh, "c CQ", "c 呼叫 CQ"),
+            t(zh, "a Auto", "a 自动"),
+            t(zh, "+/- Tune", "+/- 调谐"),
+            t(zh, "s Step", "s 步进"),
+            t(zh, "f MHz", "f 频率"),
+            t(zh, "m Mode", "m 模式"),
+            t(zh, "q Quit", "q 退出"),
         ],
-        Screen::Settings => &[
-            ("↑↓ Field", ""),
-            ("←→ Change", ""),
-            ("Enter Edit", ""),
-            ("s Save", ""),
-            ("Esc Back", ""),
+        Screen::Settings => vec![
+            t(zh, "↑↓ Field", "↑↓ 字段"),
+            t(zh, "←→ Change", "←→ 修改"),
+            t(zh, "Enter Edit", "Enter 编辑"),
+            t(zh, "s Save", "s 保存"),
+            t(zh, "Esc Back", "Esc 返回"),
         ],
-        Screen::Logs => &[
-            ("↑↓ Scroll", ""),
-            ("←→ File", ""),
-            ("/ Filter", ""),
-            ("t Follow", ""),
-            ("p Pause", ""),
-            ("e Export", ""),
-            ("Esc Back", ""),
+        Screen::Logs => vec![
+            t(zh, "↑↓ Scroll", "↑↓ 滚动"),
+            t(zh, "←→ File", "←→ 文件"),
+            t(zh, "/ Filter", "/ 过滤"),
+            t(zh, "t Follow", "t 跟随"),
+            t(zh, "p Pause", "p 暂停"),
+            t(zh, "e Export", "e 导出"),
+            t(zh, "Esc Back", "Esc 返回"),
         ],
     };
-    for (label, _) in actions {
+    for label in actions {
         spans.push(Span::styled(
             format!(" {} ", label),
             Style::default().fg(Color::White).bg(Color::Blue),
@@ -567,10 +629,11 @@ fn draw_header(
             None => format!("{:.3} MHz", feed.freq_mhz),
         },
     };
+    let zh = state.settings.config.ui.chinese;
     let rig_state = if state.rig.connected {
-        "RIG OK"
+        t(zh, "RIG OK", "电台正常")
     } else {
-        "RIG --"
+        t(zh, "RIG --", "电台未连接")
     };
     let mode = state.rig.mode.clone().unwrap_or_else(|| feed.mode.clone());
     let auto = if state.auto_enabled { "AUTO" } else { "MANUAL" };

@@ -1,7 +1,7 @@
 //! Dashboard: Band Activity, DX/TX message slots, rig control and auto reply.
 
 use super::feed::ColorKey;
-use super::{Focus, UiState, begin_frequency_input, cycle_rig_mode, panel};
+use super::{Focus, UiState, begin_frequency_input, cycle_rig_mode, panel, t};
 use crate::config::UiConfig;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -38,11 +38,14 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
+    let zh = state.settings.config.ui.chinese;
     let focused = state.focus == Focus::Left;
     let title = format!(
-        "{} Band Activity   {} lines",
+        "{} {}   {} {}",
         if focused { "▶" } else { " " },
-        state.left_lines.len()
+        t(zh, "Band Activity", "频段活动"),
+        state.left_lines.len(),
+        t(zh, "lines", "条")
     );
     let block = panel(
         &title,
@@ -125,11 +128,12 @@ pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
 }
 
 fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
+    let zh = state.settings.config.ui.chinese;
     let focused = state.focus == Focus::Right;
     let title = if focused {
-        "▶ DX Call / TX Messages"
+        t(zh, "▶ DX Call / TX Messages", "▶ DX 呼号 / 发送消息")
     } else {
-        "  DX Call / TX Messages"
+        t(zh, "  DX Call / TX Messages", "  DX 呼号 / 发送消息")
     };
     let block = panel(
         title,
@@ -142,21 +146,30 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let inner = block.inner(area);
     let dx_call = state.dx_call.clone().unwrap_or_else(|| "----".to_string());
     let header = Line::from(vec![
-        Span::styled(" DX Call: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" {}: ", t(zh, "DX Call", "DX 呼号")),
+            Style::default().fg(Color::DarkGray),
+        ),
         Span::styled(
             format!("{:<10}", dx_call),
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" My Grid: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" {}: ", t(zh, "My Grid", "本国网格")),
+            Style::default().fg(Color::DarkGray),
+        ),
         Span::styled(
             format!("{} {}", state.my_call, state.my_grid),
             Style::default().fg(Color::Cyan),
         ),
     ]);
     let sub_header = Line::from(vec![
-        Span::styled(" Active slot: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" {}: ", t(zh, "Active slot", "当前消息")),
+            Style::default().fg(Color::DarkGray),
+        ),
         Span::styled(
             format!("TX{}", state.tx_slot + 1),
             Style::default()
@@ -164,7 +177,7 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "   (↑↓ / click to select)",
+            t(zh, "   (↑↓ / click to select)", "   (↑↓ / 点击选择)"),
             Style::default().fg(Color::DarkGray),
         ),
     ]);
@@ -198,7 +211,7 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
             .find(|line| line.text.contains(" TX "))
     {
         lines.push(Line::from(Span::styled(
-            format!(" last tx: {}", last_tx.text),
+            format!(" {}: {}", t(zh, "last tx", "最近发送"), last_tx.text),
             Style::default().fg(Color::Yellow),
         )));
     }
@@ -215,8 +228,9 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
 
 fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let connected = state.rig.connected;
+    let zh = state.settings.config.ui.chinese;
     let block = panel(
-        "Radio / Frequency",
+        t(zh, "Radio / Frequency", "电台 / 频率"),
         if connected { Color::Green } else { Color::Red },
     );
     let inner = block.inner(area);
@@ -227,24 +241,33 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     };
     let mode = state.rig.mode.clone().unwrap_or_else(|| "--".into());
     let connection = if connected {
-        "connected"
+        t(zh, "connected", "已连接")
     } else {
-        "disconnected"
+        t(zh, "disconnected", "未连接")
     };
     let error = state.rig.last_error.clone().unwrap_or_default();
     let lines = vec![
         Line::from(vec![
-            Span::styled(" Frequency: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!(" {}: ", t(zh, "Frequency", "频率")),
+                Style::default().fg(Color::DarkGray),
+            ),
             Span::styled(
                 format!("{frequency:<14}"),
                 Style::default()
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" f / click ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!(" {} ", t(zh, "f / click", "f / 点击")),
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(vec![
-            Span::styled(" Mode: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!(" {}: ", t(zh, "Mode", "模式")),
+                Style::default().fg(Color::DarkGray),
+            ),
             Span::styled(
                 format!("{mode:<10}"),
                 Style::default()
@@ -253,8 +276,10 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
             ),
             Span::styled(
                 format!(
-                    " Step: {:.3} kHz  (m / click) ",
-                    state.rig.step_hz() as f64 / 1000.0
+                    " {}: {:.3} kHz  (m / {}) ",
+                    t(zh, "Step", "步进"),
+                    state.rig.step_hz() as f64 / 1000.0,
+                    t(zh, "click", "点击")
                 ),
                 Style::default().fg(Color::Gray),
             ),
@@ -267,7 +292,11 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
             Span::styled(error, Style::default().fg(Color::Red)),
         ]),
         Line::from(Span::styled(
-            " +/- tune   s step   f MHz   m mode",
+            t(
+                zh,
+                " +/- tune   s step   f MHz   m mode",
+                " +/- 调谐   s 步进   f 频率   m 模式",
+            ),
             Style::default().fg(Color::DarkGray),
         )),
     ];
@@ -288,7 +317,11 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
 }
 
 fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
-    let block = panel("QSO Messages  TX / RX", Color::Cyan);
+    let zh = state.settings.config.ui.chinese;
+    let block = panel(
+        t(zh, "QSO Messages  TX / RX", "通联消息  发 / 收"),
+        Color::Cyan,
+    );
     let inner = block.inner(area);
     let visible = inner.height as usize;
     let start = state.right_lines.len().saturating_sub(visible);
@@ -313,7 +346,11 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
     if lines.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                " no QSO messages yet - TX and received replies appear here",
+                t(
+                    zh,
+                    " no QSO messages yet - TX and received replies appear here",
+                    " 暂无通联消息，发出的 TX 和收到的回复会显示在这里",
+                ),
                 Style::default().fg(Color::DarkGray),
             )),
             inner,
@@ -339,7 +376,11 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         let slot = ((row - hits.tx_list.y) as usize).min(TX_SLOT_COUNT - 1);
         state.tx_slot = slot;
         state.focus = Focus::Right;
-        state.status_message = Some(format!("TX{} selected", slot + 1));
+        state.status_message = Some(format!(
+            "{} TX{}",
+            t(state.settings.config.ui.chinese, "selected", "已选择"),
+            slot + 1
+        ));
         return;
     }
     if in_rect(hits.rig_freq, column, row) {

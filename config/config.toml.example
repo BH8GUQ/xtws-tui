@@ -131,6 +131,7 @@ color_new_dxcc = "red"
 color_working = "orange"
 color_worked = "gray"
 color_rx_to_me = "darkgray"
+chinese = false
 
 [test]
 # Optional manual TX injection, format: "CQ CALL GRID".

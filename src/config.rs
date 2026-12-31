@@ -205,6 +205,8 @@ pub struct UiConfig {
     pub color_worked: String,
     #[serde(default = "default_ui_color_rx_to_me")]
     pub color_rx_to_me: String,
+    #[serde(default = "default_ui_chinese")]
+    pub chinese: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -374,6 +376,9 @@ fn default_ui_color_worked() -> String {
 fn default_ui_color_rx_to_me() -> String {
     "darkgray".into()
 }
+fn default_ui_chinese() -> bool {
+    false
+}
 
 impl Default for StationConfig {
     fn default() -> Self {
@@ -493,6 +498,7 @@ impl Default for UiConfig {
             color_working: default_ui_color_working(),
             color_worked: default_ui_color_worked(),
             color_rx_to_me: default_ui_color_rx_to_me(),
+            chinese: default_ui_chinese(),
         }
     }
 }
@@ -1051,6 +1057,7 @@ fn write_ui(document: &mut DocumentMut, ui: &UiConfig) {
     set_str(table, "color_working", &ui.color_working);
     set_str(table, "color_worked", &ui.color_worked);
     set_str(table, "color_rx_to_me", &ui.color_rx_to_me);
+    set_bool(table, "chinese", ui.chinese);
 }
 
 fn write_test(document: &mut DocumentMut, test: &TestConfig) {
