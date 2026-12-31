@@ -123,6 +123,12 @@ The script runs in a separate `lua` process once per slot batch. Each candidate 
 - Selected rows use `❯`, the active TX slot uses `← current`, boolean settings show `enabled`/`disabled`, and empty views show a short hint.
 - `q` is ignored while typing in an input field.
 
+## Performance
+
+- FT8 decoding (i5-13500H, release build, synthetic 12 kHz audio): accuracy mode ~101 ms for one signal and ~424 ms for five signals; speed mode ~23 ms and ~41 ms; peak memory ~27 MiB.
+- FT8 50% decode sensitivity is -21 dB (2500 Hz noise bandwidth) and FT4 is -18 dB; WSJT-X official no-AP AWGN thresholds are -20.8 dB and -17.5 dB, i.e. the same class.
+- Versus WSJT-X jt9 (~1.182 s on a real busy recording): XTWS-TUI is ~11.7x faster for one signal and ~2.8x for five signals.
+
 ## FAQ
 
 - **`RIG --` in the header**: rigctld is not running or the address is wrong; the worker reconnects automatically.
