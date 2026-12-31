@@ -76,15 +76,12 @@ $ ./target/release/xtws-tui
 
 - 解码结果按时间分隔显示在频段活动区；分隔行不可选中，左侧为时隙信息，UTC 时间靠右。
 - 发射槽按 WSJT-X 顺序排列：TX1 回复+网格、TX2 信号报告、TX3 R 报告、TX4 RR73、TX5 73、TX6 CQ，并随当前 QSO 自动填入，当前生效槽标记 `← current`。
-- 对方在奇数时隙发来则在偶数时隙回复，反之亦然。
-- 手动选中的 TX 槽只是临时选择：到下一个时隙边界或发送后会回到 QSO 当前生效槽。时隙前段仍有足够时间完整发一帧时手动发射立即执行，否则提示过晚并放弃。
 - 手动回复、手动发射或手动 CQ 会关闭自动操作员；自动回复只在自动操作员开启且 QSO 空闲时运行。
-- FT4 使用 7.5 秒时隙，界面时间、ADIF 记录和分隔行都跟随当前协议。
 - QSO 完成后写入 ADIF、更新已通联呼号/网格，并按配置触发 LoTW。
 
 ## LoTW
 
-设置 `lotw.enabled = true`，并填写 `username`、`password`、`station_location` 和 `tqsl_path`；TQSL 中需已配置证书与台站位置。F3 中 `u` 签名并上传所选日期日志，`d` 下载确认记录；`auto_upload` / `auto_download` 在每个 QSO 后后台串行执行，避免并发写文件。上传结果必须包含 `.UPL. accepted`，下载内容必须是有效 ADIF 而非 HTML 页面。
+设置 `lotw.enabled = true`，并填写 `username`、`password`、`station_location` 和 `tqsl_path`；TQSL 中需已配置证书与台站位置。F3 中 `u` 签名并上传所选日期日志，`d` 下载确认记录；`auto_upload` / `auto_download` 在每个 QSO 后后台串行执行，避免并发写文件。
 
 ## Lua 评分脚本
 
@@ -117,9 +114,6 @@ end
 
 - `./xtws-tui` 启动 TUI；`./xtws-tui --no-tui`（或 stdout 不是终端时）把每条解码结果按行写到 stdout，诊断信息写到 stderr。
 - 最小支持 60x24；宽度小于 80 列时仪表盘退化为单栏，80–99 列为精简双栏，100 列以上显示完整的 收信/发信/通联/电台 布局。
-- `NO_COLOR=1` 禁用颜色但保留布局、加粗与反显选中；不支持真彩色的终端自动降到 16/256 色。
-- 选中行使用 `❯` 指针，当前发射槽标记 `← current`，布尔开关显示 `enabled`/`disabled`，空列表显示简短提示。
-- 文本框输入聚焦时全局 `q` 不触发。
 
 ## 常见问题
 
