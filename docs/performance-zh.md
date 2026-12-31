@@ -7,6 +7,40 @@
 - 测试程序：[`examples/perf_probe.rs`](../examples/perf_probe.rs)
 - 原始输出：[`docs/performance-raw.txt`](performance-raw.log)
 
+## 0. 完整资源占用总览
+
+以下为同一台 i5-13500H（16 逻辑核，12 kHz i16，release 构建）上的完整实测汇总。时隙占比按 FT8 15 s / FT4 7.5 s 折算；“单核容量占比”把 CPU 时间除以时隙时长，便于和 100% 单核长期占用比较。
+
+| 场景 | 解码墙钟 | CPU 时间 | 单时隙墙钟占比 | CPU 单核容量占比 | 并行度 | 峰值内存 |
+|---|---:|---:|---:|---:|---:|---:|
+| FT8 单信号 accuracy（默认） | 101.22 ms | 102.0 ms | 0.67% | 0.67% | ~1.0 核 | 26.96 MiB |
+| FT8 单信号 balanced | 73.01 ms | 73.0 ms | 0.49% | 0.49% | ~1.0 核 | 27.25 MiB |
+| FT8 单信号 speed | 23.38 ms | 23.4 ms | 0.16% | 0.16% | ~1.0 核 | 24.24 MiB |
+| FT8 5 信号 accuracy | 423.78 ms | 429.0 ms | 2.83% | 2.83% | ~1.0 核 | 26.96 MiB |
+| FT8 5 信号 balanced | 136.14 ms | 136.0 ms | 0.91% | 0.91% | ~1.0 核 | 27.25 MiB |
+| FT8 5 信号 speed | 41.02 ms | 41.0 ms | 0.27% | 0.27% | ~1.0 核 | 24.24 MiB |
+| FT4 单信号 accuracy | 15.20 ms | 73.33 ms | 0.20% | 0.98% | ~4.8 核瞬时 | 26.96 MiB |
+| FT4 单信号 balanced | 14.47 ms | 70.67 ms | 0.19% | 0.94% | ~4.9 核瞬时 | 27.25 MiB |
+| FT4 单信号 speed | 3.72 ms | 26.00 ms | 0.05% | 0.35% | ~7.0 核瞬时 | 24.24 MiB |
+| UI 渲染（80×24） | 0.048~0.069 ms/帧 | 同左 | 可忽略 | 可忽略 | 单线程 | 解码进程峰值内 |
+| UI 渲染（160×50） | 0.134~0.161 ms/帧 | 同左 | 可忽略 | 可忽略 | 单线程 | 解码进程峰值内 |
+
+**内存与体积：**
+
+| 项目 | 结果 |
+|---|---:|
+| 预热后基准 RSS | 21.24 MiB（21,748 KB） |
+| 单次 FT8 解码 RSS 增量 | 64 KB |
+| 测试结束 RSS | 23.22 MiB |
+| 解码进程峰值 HWM | 26.96~27.25 MiB（accuracy/balanced），24.24 MiB（speed） |
+| 发布二进制（strip 前） | 6,508,320 字节 |
+| 发布二进制（strip 后） | 5,082,368 字节（-21.9%） |
+| 发布构建时间 | 约 4 秒（未启用 LTO） |
+
+**灵敏度：** FT8 50% 阈值 -21 dB（80% -20 dB），FT4 50% 阈值 -18 dB（80% -17 dB）；`speed` 档 FT8 80% 降 1 dB（-19 dB）、FT4 50% 降 1 dB（-17 dB），`balanced` 仅 FT8 50% 降 1 dB，FT4 不变。官方 WSJT-X 无 AP 阈值 FT8 -20.8 dB、FT4 -17.5 dB。
+
+**测试覆盖：** `cargo test` 119 项通过（1 项忽略的性能测试，即 UI 渲染基准）；clippy `-D warnings` 无警告；`scripts/perf_check.py` 全部 PASS；CI 已包含 `performance` job。性能原始结果保存在 `docs/performance-raw.txt`、`docs/performance-raw-balanced.txt`、`docs/performance-raw-speed.txt`、`docs/performance-ui.txt`。
+
 ## 1. 测试环境与方法
 
 ### 1.1 环境
