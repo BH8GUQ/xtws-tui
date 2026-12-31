@@ -57,7 +57,7 @@ The config file is resolved in this order: the `XTWS_CONFIG` environment variabl
 | `--debug-script` | Include the failing Lua line and full stack trace on errors |
 | `--test-script <candidate.json>` | Evaluate the script offline and print `script_score` without radio or transmit |
 
-Only one instance may run per host (lock file `/tmp/xtws-tui.lock`; stale locks are cleaned automatically).
+Only one instance may run per host.
 
 ## Keys
 
@@ -65,7 +65,7 @@ Only one instance may run per host (lock file `/tmp/xtws-tui.lock`; stale locks 
 |---|---|
 | `F1` / `F2` / `F3` | Dashboard / Settings / Logs |
 | `Tab` | Cycle RX, TX, Radio and QSO panels |
-| Arrow keys | Move the selection; RX list skips time separator rows |
+| Arrow keys | Move the selection |
 | `Enter` | Reply to the selected RX row or send the selected TX slot |
 | `c` / `a` / `k` / `o` | CQ / toggle auto operator / toggle AutoCQ / toggle TX slot parity |
 | `+` / `-` / `s` | Tune / adjust step |
@@ -141,7 +141,7 @@ Full keys and comments are in [`config/config.toml.example`](config/config.toml.
 
 ## Lua auto-reply script
 
-Auto-reply is decided entirely by the Lua script; there is no config score threshold or built-in scoring rule:
+Auto-reply is decided entirely by the Lua script:
 
 - `score(candidate, context)` returning a finite positive number accepts the candidate; the highest score wins
 - Returning `0` or a negative number rejects it
