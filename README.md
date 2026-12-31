@@ -4,6 +4,8 @@ English | [中文](README.zh.md)
 
 An FT8/FT4 terminal transceiver: rig control over rigctld, audio through PulseAudio or ALSA, automatic reply with Lua scoring, LoTW upload, ADIF logs and a keyboard-driven TUI.
 
+![XTWS-TUI dashboard showing an FT8 QSO](images/screenshot.jpg)
+
 ## Why it exists
 
 WSJT-X needs a graphical desktop. XTWS-TUI decodes, transmits, edits config and browses logs in a terminal, including over SSH.
@@ -75,13 +77,16 @@ All keys and comments are in [`config/config.toml.example`](config/config.toml.e
 ## Operating flow
 
 - RX decoded rows appear in Band Activity. Time separators are not selectable and show slot info on the left with UTC right-aligned.
-- TX slots follow order: TX1 reply with grid, TX2 report, TX3 R-report, TX4 RR73, TX5 73, TX6 CQ. Slots fill from the active QSO and the current slot is marked `← current`.
+- TX slots follow WSJT-X order: TX1 reply with grid, TX2 report, TX3 R-report, TX4 RR73, TX5 73, TX6 CQ. Slots fill from the active QSO and the current slot is marked `← current`.
+- Replying to a station heard on an odd slot transmits on an even slot, and vice versa.
+- Selecting a TX slot is temporary: it returns to the QSO's active slot at the next slot boundary or after sending. A manual TX requested early in a slot runs immediately if a full frame still fits, otherwise it is dropped with a "too late" status.
 - Manual reply, manual TX or manual CQ turns the automatic operator off. Auto reply only runs when the auto operator is on and the QSO is idle.
+- FT4 uses 7.5-second slots; times, ADIF and UI separators all follow the active protocol.
 - QSO completion writes ADIF, `worked_calls` / `worked_grids` and optionally triggers LoTW.
 
 ## LoTW
 
-Set `lotw.enabled = true` with `username`, `password`, `station_location` and `tqsl_path`. TQSL must have a certificate and station location configured. In F3, `u` signs and uploads the selected day file and `d` downloads confirmations; `auto_upload` / `auto_download` run in the background after each QSO, serialized to avoid concurrent writes.
+Set `lotw.enabled = true` with `username`, `password`, `station_location` and `tqsl_path`. TQSL must have a certificate and station location configured. In F3, `u` signs and uploads the selected day file and `d` downloads confirmations; `auto_upload` / `auto_download` run in the background after each QSO, serialized to avoid concurrent writes. Upload responses must contain `.UPL. accepted`, and downloads must be valid ADIF rather than an HTML page.
 
 ## Lua reply script
 
@@ -114,12 +119,16 @@ The script runs in a separate `lua` process once per slot batch. Each candidate 
 
 - `./xtws-tui` opens the TUI; `./xtws-tui --no-tui` (or piped stdout) prints one decoded line per message to stdout and diagnostics to stderr.
 - Minimum size is 60x24; below 80 columns the dashboard is single-column, 80–99 is a compact split, 100+ shows the full RX/TX/QSO/Radio layout.
+- `NO_COLOR=1` removes color while keeping layout, bold and reverse-video selection; RGB colors fall back to 16/256-color palettes.
+- Selected rows use `❯`, the active TX slot uses `← current`, boolean settings show `enabled`/`disabled`, and empty views show a short hint.
+- `q` is ignored while typing in an input field.
 
 ## FAQ
 
 - **`RIG --` in the header**: rigctld is not running or the address is wrong; the worker reconnects automatically.
 - **No audio / device fails to open**: set `audio.backend = "alsa"` and put `aplay -l` / `arecord -l` names into `audio.soundcard_input` / `_output`.
 - **Decode rate is poor on a noisy input**: lower the input gain or select a cleaner device; the program applies a light high-pass and peak normalization but cannot restore clipped audio.
+- **FT4 does not decode**: check `frequency.protocol = "FT4"`; FT4 and FT8 decoders are separate.
 - **Lua disabled at startup**: install Lua 5.4 (`lua` in `PATH`) and verify `script_path` points to an existing file.
 
 ## License
