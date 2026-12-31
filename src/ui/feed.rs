@@ -225,7 +225,7 @@ fn is_maidenhead_grid(s: &str) -> bool {
 ///
 /// Falls back to `None` when the table is not initialized or no prefix matches.
 pub fn dxcc_prefix_for_call(call: &str) -> Option<String> {
-    crate::domain::dxcc::entity_for_call(call)
+    crate::dxcc::entity_for_call(call)
 }
 
 /// Maps a frequency in MHz to the corresponding amateur radio band label.

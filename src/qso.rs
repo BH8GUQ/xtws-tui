@@ -413,7 +413,7 @@ impl QsoStateMachine {
                 continue;
             }
 
-            let is_new_dxcc = crate::domain::dxcc::entity_for_call(&call)
+            let is_new_dxcc = crate::dxcc::entity_for_call(&call)
                 .map(|e| !self.worked_dxcc.contains(&e))
                 .unwrap_or(false);
             let is_new_grid = is_maidenhead_grid(&grid) && !self.worked_grids.contains(&grid);
@@ -483,7 +483,7 @@ fn is_maidenhead_grid(s: &str) -> bool {
         && b[3].is_ascii_digit()
 }
 
-fn parse_cq(text: &str) -> Option<(String, String)> {
+pub fn parse_cq(text: &str) -> Option<(String, String)> {
     let p: Vec<&str> = text.split_whitespace().collect();
     if p.len() >= 3 && p[0] == "CQ" {
         Some((p[1].to_string(), p[2].to_string()))

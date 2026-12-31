@@ -4,7 +4,7 @@
 //! stream negotiation, and PCM resampling needed by the FT8/FT4 pipeline.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, Host, StreamConfig};
+use cpal::{BufferSize, Device, Host, HostId, StreamConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ pub enum AudioError {
     PlayStream(String),
     /// The audio operation exceeded the timeout window.
     Timeout,
+    /// No backend from the requested preference is available.
+    NoBackend(String),
 }
 
 impl std::fmt::Display for AudioError {
@@ -41,6 +43,7 @@ impl std::fmt::Display for AudioError {
             Self::BuildStream(e) => write!(f, "failed to build stream: {}", e),
             Self::PlayStream(e) => write!(f, "failed to play stream: {}", e),
             Self::Timeout => write!(f, "audio operation timed out"),
+            Self::NoBackend(p) => write!(f, "no audio backend available for preference '{}'", p),
         }
     }
 }
@@ -50,14 +53,43 @@ impl std::error::Error for AudioError {}
 /// Entry point for all cpal-based audio operations in the application.
 pub struct AudioIo {
     host: Host,
+    host_name: &'static str,
 }
 
 impl AudioIo {
-    /// Creates a new audio backend bound to the default host.
-    pub fn new() -> Result<Self, AudioError> {
-        Ok(Self {
-            host: cpal::default_host(),
-        })
+    /// Creates a new audio backend.
+    ///
+    /// `preferred` selects the cpal host:
+    /// - `"auto"` tries PulseAudio first, then ALSA.
+    /// - `"pulse"` / `"pulseaudio"` forces PulseAudio.
+    /// - `"alsa"` forces ALSA.
+    pub fn new(preferred: &str) -> Result<Self, AudioError> {
+        let candidates: Vec<HostId> = match preferred.to_ascii_lowercase().as_str() {
+            "pulse" | "pulseaudio" => vec![HostId::PulseAudio],
+            "alsa" => vec![HostId::Alsa],
+            _ => vec![HostId::PulseAudio, HostId::Alsa],
+        };
+        let available: Vec<HostId> = cpal::available_hosts();
+        for id in candidates {
+            if available.contains(&id) {
+                if let Ok(host) = cpal::host_from_id(id) {
+                    let name = match id {
+                        HostId::PulseAudio => "pulse",
+                        HostId::Alsa => "alsa"
+                    };
+                    return Ok(Self {
+                        host,
+                        host_name: name,
+                    });
+                }
+            }
+        }
+        Err(AudioError::NoBackend(preferred.to_string()))
+    }
+
+    /// Returns the human-readable name of the active backend.
+    pub fn backend_name(&self) -> &'static str {
+        self.host_name
     }
 
     /// Plays a PCM buffer using the configured output device and waits until it completes.
@@ -185,8 +217,8 @@ impl AudioIo {
                 return Ok(d);
             }
             eprintln!(
-                "warning: output device '{}' not found, falling back to default",
-                n
+                "warning: output device '{}' not found on {} backend, falling back to default",
+                n, self.host_name
             );
         }
         self.host
@@ -205,8 +237,8 @@ impl AudioIo {
                 return Ok(d);
             }
             eprintln!(
-                "warning: input device '{}' not found, falling back to default",
-                n
+                "warning: input device '{}' not found on {} backend, falling back to default",
+                n, self.host_name
             );
         }
         self.host

@@ -1,0 +1,137 @@
+# XTWS-TUI configuration (WSJT-X style layout)
+# Every key is shown with its default value; delete a line to fall back to the default.
+
+[station]
+# Callsign used for TX and logging.
+callsign = "N0CALL"
+# Maidenhead grid square.
+grid = "FN31"
+# IARU region (1 = Europe/Africa, 2 = Americas, 3 = Asia-Pacific).
+iaru_region = 3
+
+[radio]
+# WSJT-X "Rig" selection. "Hamlib NET rigctl" talks to rigctld over TCP.
+rig = "Hamlib NET rigctl"
+network_host = "127.0.0.1"
+network_port = 4532
+# PTT method: "CAT" keys the radio through rigctld, "VOX" leaves PTT alone.
+ptt_method = "CAT"
+# Rig mode requested while in data operation ("Data/Pkt" maps to PKTUSB/PKTLSB).
+mode = "Data/Pkt"
+# Split operation: "None", "Fake It" or "Rig".
+split_operation = "None"
+# Poll interval for frequency/mode state, milliseconds.
+poll_interval_ms = 1000
+# Delay between rigctld reconnect attempts, milliseconds.
+reconnect_delay_ms = 2000
+# Informational full-duplex flag.
+duplex = false
+
+[frequency]
+# Digital mode: "FT8" or "FT4".
+protocol = "FT8"
+# Dial frequency in MHz (VFO A at the transverter input).
+dial_mhz = 21.074
+# WSJT-X-style working frequency table (Band / Mode / Frequency).
+# [[frequency.working]]
+# band = "20m"
+# mode = "FT8"
+# dial_mhz = 14.074
+
+[audio]
+# cpal host preference: "auto", "pulse" or "alsa".
+backend = "auto"
+# Leave commented to use the system default input device.
+# soundcard_input = "alsa_input.usb-..."
+# soundcard_output = "alsa_output.usb-..."
+
+[decode]
+# Decoded audio passband edges, Hz.
+low_freq_hz = 100.0
+high_freq_hz = 3000.0
+
+[tx]
+sample_rate = 12000
+# TX audio offset inside the passband, Hz.
+tx_offset_hz = 1500.0
+# i16 peak amplitude.
+amplitude = 20000
+# Silence padding before the FT8/FT4 frame, seconds (must be < slot length).
+ft8_start_delay_seconds = 0.5
+ft4_start_delay_seconds = 0.5
+
+[behavior]
+# Automatic operator: pick the best candidate and reply without user input.
+auto_operator = false
+auto_reply_cq = true
+auto_reply_new_grid = true
+auto_reply_new_dxcc = true
+reply_to_worked = false
+# CQ transmit parity: 0 = even slots, 1 = odd slots.
+cq_slot = 0
+# Max retries inside an active QSO before giving up.
+max_retries = 5
+# Idle receive slots before auto-CQ starts; 0 disables automatic CQ.
+idle_slots_before_cq = 0
+# Max CQ repetitions per burst.
+auto_cq_attempts = 10
+
+[auto_reply]
+# Minimum weighted score a candidate needs before the auto operator answers.
+min_score = 1.0
+
+# Weighted scoring rules for automatic replies. Toggle `enabled` or edit `weight`.
+[[auto_reply.rules]]
+id = "new_dxcc"
+enabled = true
+weight = 100.0
+
+[[auto_reply.rules]]
+id = "new_grid"
+enabled = true
+weight = 30.0
+
+[[auto_reply.rules]]
+id = "new_call"
+enabled = true
+weight = 20.0
+
+[[auto_reply.rules]]
+id = "worked_before"
+enabled = true
+weight = -100.0
+
+[[auto_reply.rules]]
+id = "positive_snr"
+enabled = true
+weight = 5.0
+
+[reporting]
+worked_calls_path = "logs/worked_calls.txt"
+worked_grids_path = "logs/worked_grids.txt"
+
+[logging]
+run_log_dir = "logs/run"
+run_keep_days = 30
+# In-memory line buffer size for the TUI feed.
+run_memory_lines = 1000
+adif_log_dir = "logs/qso"
+adif_keep_days = 3650
+
+[ui]
+refresh_ms = 100
+left_percent = 55
+show_rx = true
+show_tx = true
+show_evt = false
+hide_worked = false
+color_new_call = "green"
+color_new_grid = "purple"
+color_new_dxcc = "red"
+color_working = "orange"
+color_worked = "gray"
+color_rx_to_me = "darkgray"
+
+[test]
+# Optional manual TX injection, format: "CQ CALL GRID".
+# manual_tx = "CQ BH8GUQ OM89"
