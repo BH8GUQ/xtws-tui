@@ -119,6 +119,30 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
         .take(visible)
         .map(|(index, line)| {
             let selected = index == state.left_cursor && focused;
+            if line.text.starts_with("---")
+                && let Some(rendered) =
+                    super::feed::render_divider_line(&line.text, usize::from(inner.width))
+            {
+                let theme = super::theme::global();
+                let text = if selected {
+                    format!("❯{}", &rendered[1..])
+                } else {
+                    rendered
+                };
+                let style = if selected {
+                    if theme.mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(theme.selection_fg)
+                            .bg(theme.selection)
+                            .add_modifier(Modifier::BOLD)
+                    }
+                } else {
+                    Style::default().fg(theme.muted)
+                };
+                return Line::from(Span::styled(text, style));
+            }
             let color = line
                 .tag
                 .as_ref()
@@ -532,9 +556,16 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
         .skip(start)
         .take(end.saturating_sub(start))
         .map(|line| {
-            let style = if line.text.starts_with("---") {
-                Style::default().fg(Color::DarkGray)
-            } else if let Some(tag) = &line.tag {
+            if line.text.starts_with("---")
+                && let Some(rendered) =
+                    super::feed::render_divider_line(&line.text, usize::from(inner.width))
+            {
+                return Line::from(Span::styled(
+                    rendered,
+                    Style::default().fg(super::theme::global().muted),
+                ));
+            }
+            let style = if let Some(tag) = &line.tag {
                 Style::default().fg(color_from_key(tag.color_key, ui_config))
             } else if line.text.contains(" TX ") {
                 Style::default().fg(Color::Yellow)

@@ -1118,9 +1118,22 @@ fn header_left_width(state: &UiState, feed: &UiFeed) -> usize {
 }
 
 fn display_width(text: &str) -> usize {
-    text.chars()
-        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
-        .sum()
+    text.chars().map(char_width).sum()
+}
+
+/// Approximate terminal cell width for a single Unicode scalar.
+pub fn char_width(character: char) -> usize {
+    let code = character as u32;
+    let wide = (0x1100..=0x115F).contains(&code)
+        || (0x2E80..=0xA4CF).contains(&code)
+        || (0xAC00..=0xD7A3).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0xFE30..=0xFE4F).contains(&code)
+        || (0xFF00..=0xFF60).contains(&code)
+        || (0xFFE0..=0xFFE6).contains(&code)
+        || (0x1F300..=0x1FAFF).contains(&code)
+        || (0x20000..=0x3FFFD).contains(&code);
+    if wide { 2 } else { 1 }
 }
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
