@@ -5,7 +5,7 @@
 - 构建配置：`cargo build --release --example perf_probe`
 - 解码库：`mfsk-core 0.14`，FT8/FT4 均使用 `Decoder::with_defaults()`
 - 测试程序：[`examples/perf_probe.rs`](../examples/perf_probe.rs)
-- 原始输出：[`docs/performance-raw.log`](performance-raw.log)
+- 原始输出：[`docs/performance-raw.txt`](performance-raw.log)
 
 ## 1. 测试环境与方法
 
@@ -38,7 +38,7 @@
 cd ~/xtws-tui
 CARGO_NET_OFFLINE=true cargo build --release --example perf_probe
 PROBE_TRIALS=10 PROBE_RUNTIME=30 PROBE_FT4_RUNTIME=15 \
-  ./target/release/examples/perf_probe | tee docs/performance-raw.log
+  ./target/release/examples/perf_probe | tee docs/performance-raw.txt
 ```
 
 ## 2. 解码耗时、CPU 与内存
@@ -87,7 +87,7 @@ PROBE_TRIALS=10 PROBE_RUNTIME=30 PROBE_FT4_RUNTIME=15 \
 - `speed` 档把拥挤时隙从 423.78 ms 降到 41.02 ms（**10.33×**，减少约 90% 延迟），单信号从 101.22 ms 降到 23.38 ms（**4.33×**）；FT8 80% 灵敏度和 FT4 50% 灵敏度各下降 1 dB，适合 CPU 紧张/实时优先场景。
 - `balanced` 档把拥挤时隙降到 136.14 ms（**3.11×**）；FT8 50% 阈值从 -21 降到 -20 dB（1 dB），80% 阈值不降，FT4 不变，是较好的默认折中。
 - `accuracy` 保持原有深度和灵敏度，适合弱信号 DX。
-- 原始日志：[`performance-raw-balanced.log`](performance-raw-balanced.log)、[`performance-raw-speed.log`](performance-raw-speed.log)。
+- 原始日志：[`performance-raw-balanced.txt`](performance-raw-balanced.txt)、[`performance-raw-speed.txt`](performance-raw-speed.txt)。
 - 说明：“比以前好 100 倍”作为整体指标并不现实（FT8 LDPC 解码至少需要完成同步、候选评分和译码）；本次通过档位让挤时延达到 10.3× 提升，并把整体默认路径（含性能门禁、测试链和文档）补齐。
 
 ## 3. 解码灵敏度

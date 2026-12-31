@@ -1,0 +1,43 @@
+PROBE machine=13th Gen Intel(R) Core(TM) i5-13500H | logical_cores=16 | 64-bit priority=balanced
+PROBE calibration ft8_clean_rms=11303.1 noise_sigma=2500.0 noise_base_db=3.802
+PROBE ft8_runtime iters=30 mean_ms=73.01 median_ms=73.07 p95_ms=73.60 min_ms=72.29 max_ms=73.64
+PROBE ft8_cpu mean_cpu_ms=72.33 cpu_percent=73.0 decoded_rows_avg=1.00
+PROBE memory rss_before_kb=21792 rss_after_kb=21856 hwm_before_kb=21792 hwm_after_kb=21856 rss_delta_kb=64
+PROBE ft4_runtime iters=15 mean_ms=14.47 median_ms=14.26 p95_ms=15.91 min_ms=13.06 max_ms=15.97 mean_cpu_ms=70.67
+PROBE crowded_runtime iters=10 mean_ms=136.14 median_ms=135.96 p95_ms=138.86 mean_cpu_ms=136.00 cpu_percent=99.9 decoded_rows_avg=5.00
+PROBE sensitivity snr_db=-24 hits=0/10 rate=0.00
+PROBE sensitivity snr_db=-23 hits=0/10 rate=0.00
+PROBE sensitivity snr_db=-22 hits=2/10 rate=0.20
+PROBE sensitivity snr_db=-21 hits=4/10 rate=0.40
+PROBE sensitivity snr_db=-20 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-19 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-18 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-17 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-16 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-15 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-14 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-13 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-12 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-11 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-10 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-9 hits=10/10 rate=1.00
+PROBE sensitivity snr_db=-8 hits=10/10 rate=1.00
+PROBE sensitivity_summary trials=10 threshold_50_db=-20 threshold_80_db=-20 found_50=true found_80=true
+PROBE ft4_sensitivity snr_db=-22 hits=0/10 rate=0.00
+PROBE ft4_sensitivity snr_db=-21 hits=1/10 rate=0.10
+PROBE ft4_sensitivity snr_db=-20 hits=0/10 rate=0.00
+PROBE ft4_sensitivity snr_db=-19 hits=1/10 rate=0.10
+PROBE ft4_sensitivity snr_db=-18 hits=5/10 rate=0.50
+PROBE ft4_sensitivity snr_db=-17 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-16 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-15 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-14 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-13 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-12 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-11 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-10 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-9 hits=10/10 rate=1.00
+PROBE ft4_sensitivity snr_db=-8 hits=10/10 rate=1.00
+PROBE ft4_sensitivity_summary trials=10 threshold_50_db=-18 threshold_80_db=-17 found_50=true found_80=true
+PROBE memory_final rss_kb=25060 hwm_kb=27904
+RUNEXIT=0
