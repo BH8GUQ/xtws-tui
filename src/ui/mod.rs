@@ -874,10 +874,11 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     let elapsed_ms = (now.as_millis() as u64) % slot_ms;
     let ratio = (elapsed_ms as f64 / slot_ms as f64).clamp(0.0, 1.0);
     let zh = state.settings.config.ui.is_chinese();
+    let theme = theme::global();
     let (label, color) = if state.tx_active {
-        (t(zh, "TX", "发射"), Color::Yellow)
+        (t(zh, "TX", "发射"), theme.warning)
     } else {
-        (t(zh, "RX", "接收"), Color::Cyan)
+        (t(zh, "RX", "接收"), theme.primary)
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -896,7 +897,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         "░".repeat(blocks_width - filled)
     );
     let line = Line::from(vec![
-        Span::styled(bar, Style::default().fg(color).bg(Color::DarkGray)),
+        Span::styled(bar, Style::default().fg(color).bg(theme.muted)),
         Span::styled(
             suffix,
             Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -918,12 +919,9 @@ fn build_toolbar_lines(state: &UiState, width: u16) -> Vec<Line<'static>> {
         let active = state.screen == screen;
         let theme = theme::global();
         let style = if active {
-            Style::default()
-                .fg(theme.selection_fg)
-                .bg(theme.primary)
-                .add_modifier(Modifier::BOLD)
+            theme.badge(theme.primary)
         } else {
-            Style::default().fg(theme.muted)
+            theme.dim()
         };
         spans.push(Span::styled(format!(" {} ", label), style));
         spans.push(Span::raw(" "));
@@ -1040,15 +1038,11 @@ fn header_left_spans(state: &UiState, feed: &UiFeed, zh: bool) -> Vec<Span<'stat
     } else {
         t(zh, "RIG --", "电台断开")
     };
-    let rig_color = if state.rig.connected {
-        Color::Black
-    } else {
-        Color::Red
-    };
+    let theme = theme::global();
     let rig_bg = if state.rig.connected {
-        Color::Green
+        theme.success
     } else {
-        Color::LightRed
+        theme.error
     };
     let mode = feed.mode.clone();
     let auto = if state.auto_enabled {
@@ -1063,58 +1057,31 @@ fn header_left_spans(state: &UiState, feed: &UiFeed, zh: bool) -> Vec<Span<'stat
         Focus::Messages => t(zh, "MSG", "消息"),
     };
     vec![
-        Span::styled(
-            " XTWS ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" XTWS ", theme.badge(theme.primary)),
         Span::raw(" "),
         Span::styled(
             format!("{} {}", state.my_call, state.my_grid),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+            theme.text().add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(
-            format!(" {frequency} "),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!(" {frequency} "), theme.badge(theme.success)),
         Span::raw("  "),
-        Span::styled(
-            format!(" {mode} "),
-            Style::default().fg(Color::Black).bg(Color::Cyan),
-        ),
+        Span::styled(format!(" {mode} "), theme.badge(theme.primary)),
         Span::raw("  "),
-        Span::styled(
-            format!(" {rig_state} "),
-            Style::default()
-                .fg(rig_color)
-                .bg(rig_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!(" {rig_state} "), theme.badge(rig_bg)),
         Span::raw("  "),
         Span::styled(
             format!(" {auto} "),
-            Style::default().fg(Color::Black).bg(if state.auto_enabled {
-                Color::Magenta
+            if state.auto_enabled {
+                theme.badge(theme.primary)
             } else {
-                Color::DarkGray
-            }),
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::BOLD)
+            },
         ),
         Span::raw("  "),
-        Span::styled(
-            format!(" {focus} "),
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!(" {focus} "), theme.badge(theme.focus)),
     ]
 }
 
@@ -1154,7 +1121,9 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         .unwrap_or_else(|| t(zh, "ready", "就绪").to_string());
     let line = Line::from(Span::styled(
         format!(" {status}"),
-        Style::default().fg(Color::Yellow),
+        Style::default()
+            .fg(theme::global().warning)
+            .add_modifier(Modifier::BOLD),
     ));
     frame.render_widget(Paragraph::new(line), area);
 }

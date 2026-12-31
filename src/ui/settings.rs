@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::io;
@@ -711,20 +711,6 @@ fn is_color_field(field: Field) -> bool {
     )
 }
 
-fn contrast_color(color: Color) -> Color {
-    let luminance = match color {
-        Color::Rgb(r, g, b) => 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32,
-        Color::Black | Color::DarkGray | Color::Blue | Color::Magenta => 0.0,
-        Color::Red => 110.0,
-        _ => 220.0,
-    };
-    if luminance < 120.0 {
-        Color::White
-    } else {
-        Color::Black
-    }
-}
-
 fn cycle(current: &str, options: &[&str]) -> String {
     let current = current.trim();
     match options
@@ -1088,7 +1074,8 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
     } else {
         t(zh, "  Sections", "  配置分类")
     };
-    let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
+    let theme = super::theme::global();
+    let block = panel(title, if focused { theme.focus } else { theme.muted });
     let inner = block.inner(area);
     let start = state
         .settings
@@ -1105,19 +1092,9 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
             let name = category_label(index, zh);
             let theme = super::theme::global();
             if index == state.settings.category {
-                Line::from(Span::styled(
-                    format!(" ❯ {name}"),
-                    if theme.mono() {
-                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                            .fg(theme.selection_fg)
-                            .bg(theme.primary)
-                            .add_modifier(Modifier::BOLD)
-                    },
-                ))
+                Line::from(Span::styled(format!(" ❯ {name}"), theme.selected()))
             } else {
-                Line::from(format!("   {name}"))
+                Line::from(Span::styled(format!("   {name}"), theme.text()))
             }
         })
         .collect();
@@ -1133,7 +1110,8 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
         if focused { "▶" } else { " " },
         category_label(state.settings.category, zh)
     );
-    let block = panel(&title, if focused { Color::Yellow } else { Color::Gray });
+    let theme = super::theme::global();
+    let block = panel(&title, if focused { theme.focus } else { theme.muted });
     let inner = block.inner(area);
     let fields = state.settings.fields();
     let visible = inner.height as usize;
@@ -1172,12 +1150,9 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 let status_style =
                     Style::default().fg(if enabled { theme.success } else { theme.muted });
                 let label_style = if selected {
-                    Style::default()
-                        .fg(theme.selection_fg)
-                        .bg(theme.selection)
-                        .add_modifier(Modifier::BOLD)
+                    theme.selected()
                 } else {
-                    Style::default()
+                    theme.text()
                 };
                 return Line::from(vec![
                     Span::styled(prefix, label_style),
@@ -1190,45 +1165,22 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 let mut spans = vec![Span::styled(
                     prefix,
                     if selected {
-                        if theme.mono() {
-                            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                        } else {
-                            Style::default()
-                                .fg(theme.selection_fg)
-                                .bg(theme.selection)
-                                .add_modifier(Modifier::BOLD)
-                        }
+                        theme.selected()
                     } else {
-                        Style::default()
+                        theme.text()
                     },
                 )];
-                spans.push(Span::styled(
-                    swatch,
-                    Style::default()
-                        .fg(contrast_color(preview))
-                        .bg(preview)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    "  ←→ cycle",
-                    Style::default().fg(Color::DarkGray),
-                ));
+                spans.push(Span::styled(swatch, theme.badge(preview)));
+                spans.push(Span::styled("  ←→ cycle", theme.dim()));
                 Line::from(spans)
             } else {
                 let text = format!("{prefix}{shown}");
-                if selected {
-                    let style = if super::theme::global().mono() {
-                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                            .fg(super::theme::global().selection_fg)
-                            .bg(super::theme::global().selection)
-                            .add_modifier(Modifier::BOLD)
-                    };
-                    Line::from(Span::styled(text, style))
+                let style = if selected {
+                    theme.selected()
                 } else {
-                    Line::from(text)
-                }
+                    theme.text()
+                };
+                Line::from(Span::styled(text, style))
             }
         })
         .collect();
