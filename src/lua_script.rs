@@ -69,6 +69,7 @@ for line in io.lines() do
         my_call = fields[4],
         my_grid = fields[5],
         protocol = fields[6],
+        snr = candidate.snr,
         is_new_call = fields[9] == "1",
         is_new_grid = fields[10] == "1",
         is_new_dxcc = fields[11] == "1",

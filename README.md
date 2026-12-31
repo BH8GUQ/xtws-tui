@@ -108,6 +108,7 @@ end
 | `my_call` | string | Your callsign |
 | `my_grid` | string | Your grid locator |
 | `protocol` | string | `FT8` or `FT4` |
+| `snr` | number | Signal report in dB (same as `candidate.snr`) |
 | `distance_km` | number or nil | Great-circle distance between grids; nil when a grid is invalid |
 | `dxcc` | string or nil | DXCC entity name |
 | `is_new_call` | boolean | Callsign not worked yet |

@@ -108,6 +108,7 @@ end
 | `my_call` | string | 本方呼号 |
 | `my_grid` | string | 本方网格 |
 | `protocol` | string | `FT8` / `FT4` |
+| `snr` | number | 信噪比 dB（同 `candidate.snr`） |
 | `distance_km` | number 或 nil | 双方网格的大圆距离，网格无效时为 nil |
 | `dxcc` | string 或 nil | 对方 DXCC 实体名 |
 | `is_new_call` | boolean | 呼号未通联过 |
