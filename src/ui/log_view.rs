@@ -1,13 +1,13 @@
-//! Log viewer screen: browse run-log files, filter, follow and export.
+//! QSO log viewer: completed contacts from the ADIF log directory.
 
-use super::{Screen, UiState, panel};
+use super::{Screen, UiState, panel, t};
 use crate::config::Config;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::fs;
@@ -46,7 +46,7 @@ impl LogViewState {
         }
     }
 
-    /// Reloads file list and current file content from disk.
+    /// Reloads the ADIF file list and parses the current day file.
     pub fn refresh(&mut self, directory: &str) {
         self.directory = directory.to_string();
         if self.paused || self.filter_input.is_some() {
@@ -55,9 +55,18 @@ impl LogViewState {
         let mut files: Vec<PathBuf> = fs::read_dir(directory)
             .into_iter()
             .flatten()
-            .flatten()
+            .map_while(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.is_file())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| {
+                            ext.eq_ignore_ascii_case("adi") || ext.eq_ignore_ascii_case("adif")
+                        })
+                        .unwrap_or(false)
+            })
             .collect();
         files.sort();
         self.files = files;
@@ -73,8 +82,12 @@ impl LogViewState {
         if self.last_refresh.as_ref() != Some(&current) {
             self.last_refresh = Some(current.clone());
             if let Ok(content) = fs::read_to_string(&current) {
-                let start = content.lines().count().saturating_sub(MAX_LINES_MEMORY);
-                self.lines = content.lines().skip(start).map(str::to_string).collect();
+                let start = content.len().saturating_sub(MAX_LINES_MEMORY * 120);
+                let body = &content[start..];
+                self.lines = parse_adif_records(body)
+                    .iter()
+                    .map(|record| format_record(record))
+                    .collect();
             }
         }
         if self.follow {
@@ -99,6 +112,7 @@ impl LogViewState {
         self.file_index =
             (self.file_index as i64 + delta).rem_euclid(self.files.len() as i64) as usize;
         self.last_refresh = None;
+        self.lines.clear();
         self.scroll = 0;
     }
 
@@ -108,7 +122,7 @@ impl LogViewState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let target = directory.join(format!("export-{seconds}.txt"));
+        let target = directory.join(format!("qso-export-{seconds}.txt"));
         let body: String = self
             .filtered_lines()
             .into_iter()
@@ -120,11 +134,95 @@ impl LogViewState {
     }
 }
 
+/// Parses `<name:len>value` ADIF fields from a single record.
+pub fn parse_adif_fields(text: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'<' {
+            index += 1;
+            continue;
+        }
+        let Some(close) = text[index..].find('>') else {
+            break;
+        };
+        let tag = &text[index + 1..index + close];
+        index += close + 1;
+        let lower = tag.to_ascii_lowercase();
+        if lower == "eoh" || lower == "eor" {
+            continue;
+        }
+        let Some((name, length_text)) = lower.split_once(':') else {
+            continue;
+        };
+        let Ok(length) = length_text.split(':').next().unwrap_or("").parse::<usize>() else {
+            continue;
+        };
+        let value: String = text[index..].chars().take(length).collect();
+        index += value.len();
+        fields.push((name.to_string(), value.trim().to_string()));
+    }
+    fields
+}
+
+/// Splits an ADIF file body into records and parses each one.
+pub fn parse_adif_records(content: &str) -> Vec<Vec<(String, String)>> {
+    let mut records = Vec::new();
+    let mut rest = content;
+    while let Some(position) = rest.to_ascii_lowercase().find("<eor>") {
+        let (record, tail) = rest.split_at(position + 5);
+        let fields = parse_adif_fields(record);
+        if fields.iter().any(|(name, _)| name == "call") {
+            records.push(fields);
+        }
+        rest = tail;
+    }
+    records
+}
+
+fn field<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("")
+}
+
+/// Formats one QSO record as a single display line.
+pub fn format_record(fields: &[(String, String)]) -> String {
+    let date = field(fields, "qso_date");
+    let time = field(fields, "time_on");
+    let call = field(fields, "call");
+    let grid = field(fields, "gridsquare");
+    let mode = field(fields, "mode");
+    let freq = field(fields, "freq");
+    let rst_sent = field(fields, "rst_sent");
+    let rst_rcvd = field(fields, "rst_rcvd");
+    let freq_mhz: f64 = freq.parse().unwrap_or(0.0);
+    format!(
+        "{}-{}-{} {}:{}:{}  {:<12} {:<8} {:<5} {:>9.4} MHz  RST {}/{}",
+        date.get(0..4).unwrap_or("----"),
+        date.get(4..6).unwrap_or("--"),
+        date.get(6..8).unwrap_or("--"),
+        time.get(0..2).unwrap_or("--"),
+        time.get(2..4).unwrap_or("--"),
+        time.get(4..6).unwrap_or("--"),
+        call,
+        grid,
+        mode,
+        freq_mhz,
+        rst_sent,
+        rst_rcvd
+    )
+}
+
 pub fn handle_key(
     state: &mut UiState,
     _terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     key: KeyEvent,
 ) {
+    let zh = state.settings.config.ui.chinese;
     let logs = &mut state.logs;
     if logs.filter_input.is_some() {
         match key.code {
@@ -158,18 +256,24 @@ pub fn handle_key(
         KeyCode::Char('/') => logs.filter_input = Some(logs.filter.clone()),
         KeyCode::Char('t') => {
             logs.follow = !logs.follow;
-            state.status_message =
-                Some(format!("follow {}", if logs.follow { "on" } else { "off" }));
+            state.status_message = Some(if logs.follow {
+                t(zh, "follow on", "跟随日志").to_string()
+            } else {
+                t(zh, "follow off", "停止跟随").to_string()
+            });
         }
         KeyCode::Char('p') => {
             logs.paused = !logs.paused;
-            state.status_message =
-                Some((if logs.paused { "paused" } else { "resumed" }).to_string());
+            state.status_message = Some(if logs.paused {
+                t(zh, "paused", "已暂停").to_string()
+            } else {
+                t(zh, "resumed", "已恢复").to_string()
+            });
         }
         KeyCode::Char('e') => {
             let message = match logs.export() {
-                Ok(target) => format!("exported to {}", target.display()),
-                Err(error) => format!("export failed: {error}"),
+                Ok(target) => format!("{} {}", t(zh, "exported to", "已导出到"), target.display()),
+                Err(error) => format!("{} {error}", t(zh, "export failed:", "导出失败:")),
             };
             state.status_message = Some(message);
         }
@@ -179,54 +283,62 @@ pub fn handle_key(
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _config: &Config) {
+    let zh = state.settings.config.ui.chinese;
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(5)])
         .split(area);
-    draw_toolbar(frame, rows[0], state);
-    draw_log_lines(frame, rows[1], state);
+    draw_toolbar(frame, rows[0], state, zh);
+    draw_log_lines(frame, rows[1], state, zh);
 }
 
-fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState) {
+fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
     let logs = &state.logs;
     let file_name = logs
         .files
         .get(logs.file_index)
         .and_then(|path| path.file_name())
         .and_then(|name| name.to_str())
-        .unwrap_or("(no log files)");
+        .unwrap_or(t(zh, "(no QSO files)", "(无通联日志文件)"));
     let filter = match &logs.filter_input {
-        Some(buffer) => format!("filter: {}_", buffer),
-        None if logs.filter.is_empty() => "filter: (none)".into(),
-        None => format!("filter: {}", logs.filter),
+        Some(buffer) => format!("{}: {}_", t(zh, "filter", "过滤"), buffer),
+        None if logs.filter.is_empty() => format!("{}: --", t(zh, "filter", "过滤")),
+        None => format!("{}: {}", t(zh, "filter", "过滤"), logs.filter),
     };
-    let block = panel(
-        &format!(
-            "LOGS  {}/{}  {}",
-            logs.file_index + 1,
-            logs.files.len().max(1),
-            file_name
-        ),
-        Color::Green,
+    let title = format!(
+        "{}  {}/{}  {}",
+        t(zh, "QSO LOG", "通联日志"),
+        logs.file_index + 1,
+        logs.files.len().max(1),
+        file_name
     );
+    let block = panel(&title, Color::Green);
     let inner = block.inner(area);
     let summary = format!(
-        " {} lines   {}   {}   {}",
+        " {} {}   {}   {}   {}",
         logs.filtered_lines().len(),
+        t(zh, "QSOs", "条通联"),
         filter,
         if logs.follow {
-            "follow"
+            t(zh, "follow", "跟随")
         } else {
-            "manual scroll"
+            t(zh, "manual", "手动")
         },
-        if logs.paused { "PAUSED" } else { "live" }
+        if logs.paused {
+            t(zh, "PAUSED", "已暂停")
+        } else {
+            t(zh, "live", "实时")
+        }
     );
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(summary), inner);
 }
 
-fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let block = panel(&format!("dir: {}", state.logs.directory), Color::DarkGray);
+fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState, zh: bool) {
+    let block = panel(
+        &format!("{}: {}", t(zh, "dir", "目录"), state.logs.directory),
+        Color::DarkGray,
+    );
     let inner = block.inner(area);
     let visible = inner.height as usize;
     let filtered: Vec<String> = state
@@ -245,19 +357,17 @@ fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .iter()
         .skip(start)
         .take(visible)
-        .map(|line| {
-            let style = if line.contains("AUTO") || line.contains("EVT") {
-                Style::default().fg(Color::Magenta)
-            } else if line.contains("TX") {
-                Style::default().fg(Color::Yellow)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            Line::from(ratatui::text::Span::styled(line.clone(), style))
-        })
+        .map(|line| Line::from(line.clone()))
         .collect();
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(t(zh, " no completed QSOs yet", " 暂无已完成的通联")),
+            inner,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
 }
 
 #[cfg(test)]
@@ -265,22 +375,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filter_matches_case_insensitive_substring() {
-        let mut view = LogViewState::new(".");
-        view.lines = vec![
-            "2026-12-31 RX CQ JA1ABC PM95".into(),
-            "2026-12-31 AUTO JA1ABC +20(new_call)".into(),
-        ];
-        view.filter = "ja1abc".into();
-        assert_eq!(view.filtered_lines().len(), 2);
-        view.filter = "auto".into();
-        assert_eq!(view.filtered_lines().len(), 1);
+    fn parses_adif_record_fields() {
+        let line = "<call:6>BG7ABC <gridsquare:4>OM89 <mode:3>FT8 <freq:8>21.07400 <qso_date:8>20261231 <time_on:6>081200 <rst_sent:3>-10 <rst_rcvd:3>-12 <eor>";
+        let records = parse_adif_records(line);
+        assert_eq!(records.len(), 1);
+        let fields = &records[0];
+        assert_eq!(field(fields, "call"), "BG7ABC");
+        assert_eq!(field(fields, "gridsquare"), "OM89");
+        let formatted = format_record(fields);
+        assert!(formatted.contains("2026-12-31 08:12:00"));
+        assert!(formatted.contains("BG7ABC"));
+        assert!(formatted.contains("21.0740 MHz"));
+        assert!(formatted.contains("RST -10/-12"));
     }
 
     #[test]
-    fn empty_filter_returns_every_line() {
+    fn ignores_header_and_non_records() {
+        let content = "<adif_ver:5>3.1.4 <programid:8>xtws-tui <eoh>\n";
+        assert!(parse_adif_records(content).is_empty());
+    }
+
+    #[test]
+    fn filter_matches_call_or_grid() {
         let mut view = LogViewState::new(".");
-        view.lines = vec!["a".into(), "b".into()];
-        assert_eq!(view.filtered_lines().len(), 2);
+        view.lines = vec![
+            "2026-12-31 08:12:00  BG7ABC OM89 FT8".into(),
+            "2026-12-31 08:14:00  JA1ABC PM95 FT8".into(),
+        ];
+        view.filter = "ja1".into();
+        assert_eq!(view.filtered_lines().len(), 1);
+        view.filter = "om89".into();
+        assert_eq!(view.filtered_lines().len(), 1);
     }
 }
