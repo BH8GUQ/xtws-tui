@@ -2,85 +2,79 @@
 
 English | [中文](README.zh.md)
 
-A Rust terminal UI for FT8 operating with rigctld radio control and ALSA / PulseAudio audio.
+An FT8 operating tool for the terminal: rig control through rigctld, audio through ALSA or PulseAudio.
 
-## Features
+## Why it exists
 
-- FT8 encoding and decoding, RX/TX audio via ALSA or PulseAudio
-- rigctld control: frequency, mode, PTT; automatic reconnect and state restore
-- QSO state machine: manual reply, manual CQ, automatic CQ
-- Automatic reply: CQ candidate scoring with configurable rule weights and threshold
-- Worked callsigns, grids and DXCC tracking
-- Three TUI screens: Dashboard (F1), Settings (F2), Logs (F3)
-- Runtime log, ADIF QSO log, log filtering and export
-- Configurable colors, pane widths and refresh interval
+WSJT-X needs a graphical desktop. Running FT8 over SSH, on a server, or on a headless box otherwise means setting up VNC or X forwarding. XTWS-TUI decodes, transmits, edits config, and browses logs directly in the terminal.
 
-## Build
+## Install
 
-Dependencies: Rust (2024 edition), `pkg-config`, ALSA and PulseAudio development libraries.
+Requirements:
 
-```bash
-cargo build --release
-```
+- Rust >= 1.85 (2024 edition)
+- `pkg-config`
+- ALSA and PulseAudio development libraries
+- Hamlib's `rigctld`
 
-## Run
-
-1. Start `rigctld` (for example `rigctld -m <rig-model> -r <device> -t 4532`).
-2. Copy the configuration template and edit station / radio settings:
+Debian / Ubuntu:
 
 ```bash
-cp config/config.toml.example config/config.toml
+$ sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib
+$ cargo build --release
 ```
 
-3. Start the application:
+## Quick start
 
 ```bash
-cargo run --release
+$ cp config/config.toml.example config/config.toml
+$ $EDITOR config/config.toml    # at least set station.callsign and station.grid
+$ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
+$ ./target/release/xtws-tui
 ```
 
-The configuration file used at runtime is `config/config.toml`.
+`F1` opens the dashboard, `F2` edits and saves config, `F3` browses logs. On the dashboard: `Tab` switches focus, `Enter` replies to the selected station, `c` toggles CQ, `a` toggles automatic mode, `+` / `-` tunes, `f` enters a frequency in kHz, `m` cycles mode, `q` quits.
 
-## Configuration Sections
+The runtime configuration file is `config/config.toml`; for development you can also use `cargo run --release`.
 
-`station`, `radio`, `frequency`, `audio`, `decode`, `tx`, `behavior`, `auto_reply`, `reporting`, `logging`, `ui`.
+## Configuration
 
-See `config/config.toml.example` for all keys and defaults.
+All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys (defaults from that template):
 
-## Keys
+| Name | Default | Description |
+|---|---|---|
+| `station.callsign` | `N0CALL` | Callsign used for TX and logging |
+| `station.grid` | `FN31` | Maidenhead grid |
+| `station.iaru_region` | `3` | IARU region (1 Europe/Africa, 2 Americas, 3 Asia-Pacific) |
+| `radio.network_host` | `127.0.0.1` | rigctld host |
+| `radio.network_port` | `4532` | rigctld port |
+| `radio.ptt_method` | `CAT` | `CAT` keys PTT through rigctld, `VOX` leaves it alone |
+| `radio.mode` | `Data/Pkt` | Radio mode for data (`Data/Pkt` / `USB` / `LSB` / `None`) |
+| `radio.reconnect_delay_ms` | `2000` | rigctld reconnect delay in milliseconds |
+| `frequency.protocol` | `FT8` | Digital mode; FT8 is the implemented one |
+| `frequency.dial_mhz` | `21.074` | Dial frequency in MHz, written on startup and reconnect |
+| `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
+| `audio.soundcard_input` | unset | Input device name, system default when empty |
+| `audio.soundcard_output` | unset | Output device name, system default when empty |
+| `decode.low_freq_hz` / `decode.high_freq_hz` | `100.0` / `3000.0` | Decode passband edges in Hz |
+| `tx.tx_offset_hz` | `1500.0` | TX audio offset inside the passband in Hz |
+| `behavior.auto_operator` | `false` | Pick the best CQ candidate and reply automatically |
+| `behavior.cq_slot` | `0` | CQ slot parity (0 even, 1 odd) |
+| `auto_reply.min_score` | `1.0` | Minimum score before replying |
+| `auto_reply.rules[].id` | — | Scoring rules: `new_dxcc`, `new_grid`, `new_call`, `worked_before`, `positive_snr`, each with `enabled` and `weight` |
+| `logging.run_log_dir` | `logs/run` | Runtime log directory |
+| `logging.adif_log_dir` | `logs/qso` | ADIF log directory |
+| `ui.left_percent` | `55` | Dashboard RX pane width percent (30–75) |
 
-### Dashboard (F1)
+Automatic reply scores CQ candidates by rule weights; candidate scores and matched rules are written to the runtime log, filterable in `F3`.
 
-| Key | Action |
-|---|---|
-| Up / Down, Tab | Select RX line |
-| Enter | Reply to selected station |
-| c | Toggle CQ |
-| a | Toggle automatic mode |
-| + / - | Tune rig by step |
-| s | Cycle tuning step (100 / 1000 / 5000 Hz) |
-| f | Type frequency in kHz, Enter applies |
-| m | Cycle rig mode |
-| q | Quit |
+## FAQ
 
-### Settings (F2)
+- **Header shows `RIG --`**: rigctld is not running, or `radio.network_host` / `radio.network_port` is wrong. Check `rigctld -t 4532`; the background worker reconnects automatically.
+- **Frequency keeps jumping back**: startup and every reconnect write `frequency.dial_mhz` and `radio.mode` to the radio. To tune at runtime use `+` / `-` or `f` on the dashboard.
+- **No audio / device fails to open**: without PulseAudio set `audio.backend` to `alsa` and put device names from `aplay -l` / `arecord -l` into `audio.soundcard_input` / `audio.soundcard_output`.
+- **Does FT4 work?**: No, only FT8 encode/decode is implemented.
 
-| Key | Action |
-|---|---|
-| Up / Down | Move field |
-| PageUp / PageDown | Change section |
-| Left / Right | Toggle boolean, cycle option, step number |
-| Enter | Edit value |
-| s | Validate and save to `config/config.toml` |
-| Esc | Back (second press discards unsaved changes) |
+## License
 
-### Logs (F3)
-
-| Key | Action |
-|---|---|
-| Up / Down, PageUp / PageDown | Scroll |
-| Left / Right | Switch log file |
-| / | Filter by keyword |
-| t | Toggle follow |
-| p | Pause / resume refresh |
-| e | Export filtered lines |
-| Esc | Back |
+GPL-3.0, full text in [LICENSE](LICENSE).
