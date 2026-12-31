@@ -33,18 +33,18 @@ $ ./target/release/xtws-tui
 
 按键：
 
-- `F1` 仪表盘 · `F2` 设置 · `F3` 日志
+- `F1` 仪表盘 · `F2` 设置 · `F3` 日志（`u` 上传 LoTW、`d` 下载、`e` 导出、`t` 跟随、`p` 暂停）
 - `Tab` 切换焦点 收信 → 发信 → 电台 → 通联 · 方向键移动/选择
 - `Enter` 回复选中的收信行，或发射选中的发送槽
 - `c` CQ · `a` 自动操作员 · `k` 自动 CQ · `o` 发射时隙奇偶
 - `+` / `-` 调谐步进 · `f` 以 MHz 输入频率 · `m` 切换电台模式
 - `t` 允许/暂停发射 · `PgUp` / `PgDn` 调功率 · `q` 退出
-- F2 修改立即写入 `config/config.toml`
+- F2 修改立即写入 `config/config.toml`，电台/音频等启动期字段重启后生效
 - `Esc` 清空输入 · `Ctrl+C` 恢复终端并退出
 
 ## 配置项
 
-完整键值与注释见 [`config/config.toml.example`](config/config.toml.example)。常用项：
+完整键值与注释见 [`config/config.toml.example`](config/config.toml.example)。常用项（默认值/模板示例）：
 
 | 名称 | 默认值 | 说明 |
 |---|---|---|
@@ -54,7 +54,7 @@ $ ./target/release/xtws-tui
 | `radio.mode` | `Data/Pkt` | 数据模式（`Data/Pkt` / `USB` / `LSB` / `None`） |
 | `radio.poll_interval_ms` | `1000` | 电台状态轮询间隔 |
 | `frequency.protocol` | `FT8` | `FT8` 或 `FT4` |
-| `frequency.dial_mhz` | `21.074` | 频率（MHz） |
+| `frequency.dial_mhz` | `14.074` | 频率（MHz） |
 | `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
 | `audio.soundcard_input` / `_output` | 未设置 | 设备名，留空用系统默认 |
 | `tx.sample_rate` | `12000` | 发射采样率；解码固定按 12 kHz 处理 |
@@ -66,6 +66,7 @@ $ ./target/release/xtws-tui
 | `behavior.max_retries` | `5` | 每个 QSO 步骤重试次数 |
 | `auto_reply.min_score` | `1.0` | 自动回复最低分数 |
 | `auto_reply.script_enabled` / `script_path` | `false` / `""` | Lua 评分脚本 |
+| `behavior.auto_cq` | `false` | 空闲时自动发送 CQ |
 | `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | 日志目录 |
 | `ui.left_percent` | `66` | 收信面板宽度百分比（52–80） |
 | `ui.color_new_grid` / `color_new_dxcc` | `purple` / `red` | 标签颜色（颜色名或 `#RRGGBB`） |

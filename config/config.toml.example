@@ -31,7 +31,7 @@ duplex = false
 # Digital mode: "FT8" or "FT4".
 protocol = "FT8"
 # Dial frequency in MHz (VFO A at the transverter input).
-dial_mhz = 21.074
+dial_mhz = 14.074
 # Working frequency table (band / mode / frequency).
 # [[frequency.working]]
 # band = "20m"
@@ -132,7 +132,7 @@ adif_keep_days = 3650
 
 [ui]
 refresh_ms = 100
-left_percent = 55
+left_percent = 66
 show_rx = true
 show_tx = true
 show_evt = false

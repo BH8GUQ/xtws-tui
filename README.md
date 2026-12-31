@@ -33,18 +33,18 @@ $ ./target/release/xtws-tui
 
 Keys:
 
-- `F1` dashboard · `F2` settings · `F3` logs
+- `F1` dashboard · `F2` settings · `F3` logs (`u` upload LoTW, `d` download, `e` export, `t` follow, `p` pause)
 - `Tab` focus RX → TX → Radio → QSO · arrows move/select
 - `Enter` reply to selected RX row, or send selected TX slot
 - `c` CQ · `a` auto operator · `k` AutoCQ · `o` TX parity
 - `+` / `-` tune step · `f` frequency in MHz · `m` rig mode
 - `t` TX enable · `PgUp` / `PgDn` power · `q` quit
-- F2 changes save immediately to `config/config.toml`
+- F2 changes save immediately to `config/config.toml`; radio/audio startup fields apply after restart
 - `Esc` clears input · `Ctrl+C` restores the terminal and exits
 
 ## Configuration
 
-All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys:
+All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys (defaults / template values):
 
 | Name | Default | Description |
 |---|---|---|
@@ -54,7 +54,7 @@ All keys and comments are in [`config/config.toml.example`](config/config.toml.e
 | `radio.mode` | `Data/Pkt` | Rig mode used for data (`Data/Pkt` / `USB` / `LSB` / `None`) |
 | `radio.poll_interval_ms` | `1000` | Rig status poll interval |
 | `frequency.protocol` | `FT8` | `FT8` or `FT4` |
-| `frequency.dial_mhz` | `21.074` | Dial frequency in MHz |
+| `frequency.dial_mhz` | `14.074` | Dial frequency in MHz |
 | `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
 | `audio.soundcard_input` / `_output` | unset | Device name; system default when empty |
 | `tx.sample_rate` | `12000` | TX sample rate; decoding always uses 12 kHz |
@@ -66,6 +66,7 @@ All keys and comments are in [`config/config.toml.example`](config/config.toml.e
 | `behavior.max_retries` | `5` | Retries per QSO step |
 | `auto_reply.min_score` | `1.0` | Minimum score before replying |
 | `auto_reply.script_enabled` / `script_path` | `false` / `""` | Lua scoring hook |
+| `behavior.auto_cq` | `false` | Automatic CQ when idle |
 | `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | Log directories |
 | `ui.left_percent` | `66` | RX pane width percentage (52–80) |
 | `ui.color_new_grid` / `color_new_dxcc` | `purple` / `red` | Tag colors (names or `#RRGGBB`) |
