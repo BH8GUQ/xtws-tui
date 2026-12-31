@@ -59,7 +59,6 @@ pub struct QsoStateMachine {
     max_retries: u32,
     auto_cq_attempts: u32,
     auto_cq: bool,
-    reply_b4: bool,
     idle_slots_before_cq: u32,
 
     state: QsoState,
@@ -84,10 +83,6 @@ impl QsoStateMachine {
         max_retries: u32,
         auto_cq_attempts: u32,
         auto_cq: bool,
-        _auto_reply_cq: bool,
-        _auto_reply_new_grid: bool,
-        _auto_reply_new_dxcc: bool,
-        reply_b4: bool,
         idle_slots_before_cq: u32,
         worked: HashSet<String>,
         worked_grids: HashSet<String>,
@@ -99,7 +94,6 @@ impl QsoStateMachine {
             max_retries,
             auto_cq_attempts,
             auto_cq,
-            reply_b4,
             idle_slots_before_cq,
             state: QsoState::Idle,
             target: None,
@@ -374,9 +368,6 @@ impl QsoStateMachine {
             QsoState::CqSent => {
                 for d in results {
                     if let Some((call, grid)) = parse_me_other_grid(&d.text, &self.my_call) {
-                        if !self.reply_b4 && self.worked.contains(&call) {
-                            continue;
-                        }
                         let their_snr = d.snr_db.round() as i32;
                         self.target = Some(Target {
                             call,
@@ -483,26 +474,45 @@ pub fn is_maidenhead_grid(s: &str) -> bool {
     true
 }
 
-/// Basic callsign sanity check: letters, digits and optional portable slash.
+/// Callsign check supporting portable/mobile modifiers such as JA1ABC/P,
+/// W1AW/QRP, KH0/JA1ABC and JA1ABC/1; rejects malformed or ambiguous slashes.
 pub fn is_valid_callsign(call: &str) -> bool {
-    if call.len() < 3 || call.len() > 12 || !call.is_ascii() {
+    let trimmed = call.trim();
+    if trimmed.len() < 3 || trimmed.len() > 12 || !trimmed.is_ascii() {
         return false;
     }
-    if call.starts_with('/') || call.ends_with('/') {
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
         return false;
     }
-    let mut has_alpha = false;
-    let mut has_digit = false;
-    for b in call.bytes() {
-        if b.is_ascii_alphabetic() {
-            has_alpha = true;
-        } else if b.is_ascii_digit() {
-            has_digit = true;
-        } else if b != b'/' {
+    let mut standard_parts = 0;
+    for part in &parts {
+        if !part.bytes().all(|b| b.is_ascii_alphanumeric()) || part.len() > 8 {
+            return false;
+        }
+        let has_alpha = part.bytes().any(|b| b.is_ascii_alphabetic());
+        let has_digit = part.bytes().any(|b| b.is_ascii_digit());
+        if has_alpha && has_digit && part.len() >= 3 {
+            standard_parts += 1;
+        } else if !is_call_modifier(part) {
             return false;
         }
     }
-    has_alpha && has_digit
+    if parts.len() == 2 {
+        standard_parts >= 1 && (is_call_modifier(parts[1]) || standard_parts == 2)
+    } else {
+        standard_parts == 1
+    }
+}
+
+fn is_call_modifier(part: &str) -> bool {
+    match part.len() {
+        1 => part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()),
+        2..=4 => part.bytes().all(|b| b.is_ascii_uppercase()),
+        _ => false,
+    }
 }
 
 /// // 解析 CQ 消息并返回呼号与网格，支持 CQ DX/BY/TEST/POTA 等修饰词。
@@ -588,27 +598,17 @@ fn parse_me_other_with(text: &str, my_call: &str, token: &str) -> Option<String>
 mod tests {
     use super::*;
 
-    fn make(cq: bool, new_grid: bool, new_dxcc: bool) -> QsoStateMachine {
-        make_with_auto_cq(cq, new_grid, new_dxcc, false, 0)
+    fn make(_cq: bool, _new_grid: bool, _new_dxcc: bool) -> QsoStateMachine {
+        make_with_auto_cq(false, 0)
     }
 
-    fn make_with_auto_cq(
-        cq: bool,
-        new_grid: bool,
-        new_dxcc: bool,
-        auto_cq: bool,
-        idle_slots_before_cq: u32,
-    ) -> QsoStateMachine {
+    fn make_with_auto_cq(auto_cq: bool, idle_slots_before_cq: u32) -> QsoStateMachine {
         QsoStateMachine::new(
             "JA1ABC".to_string(),
             "PM95".to_string(),
             3,
             1,
             auto_cq,
-            cq,
-            new_grid,
-            new_dxcc,
-            false,
             idle_slots_before_cq,
             HashSet::new(),
             HashSet::new(),
@@ -664,6 +664,42 @@ mod tests {
         assert_eq!(qso.working_target_call(), None);
         qso.state = QsoState::ReportSent;
         assert_eq!(qso.working_target_call(), Some("ID1OHJ"));
+    }
+
+    #[test]
+    fn callsign_accepts_portable_and_rejects_malformed_slashes() {
+        for call in [
+            "JA1ABC",
+            "JA1ABC/P",
+            "W1AW/QRP",
+            "KH0/JA1ABC",
+            "JA1ABC/1",
+            "3Y0Z",
+        ] {
+            assert!(is_valid_callsign(call), "{call} should be valid");
+        }
+        for call in [
+            "JA1ABC/",
+            "/P",
+            "JA1ABC//P",
+            "JA1ABC/TOOLONG",
+            "123/456",
+            "A/B",
+        ] {
+            assert!(!is_valid_callsign(call), "{call} should be rejected");
+        }
+    }
+
+    #[test]
+    fn parse_cq_and_qso_accept_portable_callsigns() {
+        assert_eq!(
+            parse_cq("CQ POTA JA1ABC/P PM95"),
+            Some(("JA1ABC/P".into(), "PM95".into()))
+        );
+        assert_eq!(
+            parse_me_other_grid("BH8GUQ W1AW/QRP FN31", "BH8GUQ"),
+            Some(("W1AW/QRP".into(), "FN31".into()))
+        );
     }
 
     #[test]
@@ -784,7 +820,7 @@ mod tests {
 
     #[test]
     fn idle_slots_only_increment_when_idle_and_auto_cq_is_gated() {
-        let mut qso = make_with_auto_cq(false, false, false, true, 2);
+        let mut qso = make_with_auto_cq(true, 2);
         qso.on_decode(&[], false, 1);
         assert_eq!(qso.idle_slots, 1);
         qso.on_decode(&[], false, 2);
@@ -792,7 +828,7 @@ mod tests {
         qso.reset();
         assert_eq!(qso.idle_slots, 0);
 
-        let mut disabled = make_with_auto_cq(false, false, false, false, 1);
+        let mut disabled = make_with_auto_cq(false, 1);
         disabled.on_decode(&[], false, 1);
         assert_eq!(disabled.state_name(), "Idle");
         assert_eq!(disabled.idle_slots, 1);

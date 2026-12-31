@@ -2792,6 +2792,7 @@ dependencies = [
  "cpal",
  "crossterm",
  "env_logger",
+ "libc",
  "log",
  "mfsk-core",
  "ratatui",

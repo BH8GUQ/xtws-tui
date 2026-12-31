@@ -101,6 +101,23 @@ impl AudioIo {
             .unwrap_or_default()
     }
 
+    /// Lists available output device descriptions.
+    pub fn output_device_names(&self) -> Vec<String> {
+        self.host
+            .output_devices()
+            .map(|devices| {
+                devices
+                    .filter_map(|device| {
+                        device
+                            .description()
+                            .ok()
+                            .map(|desc| desc.name().to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Returns the human-readable name of the active backend.
     pub fn backend_name(&self) -> &'static str {
         self.host_name

@@ -129,14 +129,6 @@ pub struct TxConfig {
 pub struct BehaviorConfig {
     #[serde(default)]
     pub auto_operator: bool,
-    #[serde(default = "default_true")]
-    pub auto_reply_cq: bool,
-    #[serde(default = "default_true")]
-    pub auto_reply_new_grid: bool,
-    #[serde(default = "default_true")]
-    pub auto_reply_new_dxcc: bool,
-    #[serde(default)]
-    pub reply_to_worked: bool,
     #[serde(default)]
     pub auto_cq: bool,
     #[serde(default = "default_cq_slot")]
@@ -149,56 +141,12 @@ pub struct BehaviorConfig {
     pub auto_cq_attempts: u32,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct AutoReplyConfig {
-    #[serde(default = "default_min_reply_score")]
-    pub min_score: f32,
-    #[serde(default = "default_reply_rules")]
-    pub rules: Vec<AutoReplyRule>,
-    #[serde(default)]
-    pub prefix_rules: Vec<PrefixRule>,
-    #[serde(default)]
-    pub distance_weight_enabled: bool,
-    #[serde(default)]
-    pub distance_weight_per_1000km: f32,
-    #[serde(default)]
-    pub script_rules: Vec<ScriptRule>,
     #[serde(default)]
     pub script_enabled: bool,
     #[serde(default)]
     pub script_path: String,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-pub struct ScriptRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub field: String,
-    #[serde(default)]
-    pub op: String,
-    #[serde(default)]
-    pub value: String,
-    #[serde(default)]
-    pub delta: f32,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-pub struct PrefixRule {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub prefixes: Vec<String>,
-    #[serde(default)]
-    pub delta: f32,
-}
-
-#[derive(Deserialize, Debug, Clone)]
-pub struct AutoReplyRule {
-    pub id: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub weight: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -364,9 +312,6 @@ fn default_ft8_start_delay_seconds() -> f32 {
 fn default_ft4_start_delay_seconds() -> f32 {
     0.5
 }
-fn default_true() -> bool {
-    true
-}
 fn default_cq_slot() -> u8 {
     0
 }
@@ -378,38 +323,6 @@ fn default_idle_slots_before_cq() -> u32 {
 }
 fn default_auto_cq_attempts() -> u32 {
     10
-}
-fn default_min_reply_score() -> f32 {
-    1.0
-}
-fn default_reply_rules() -> Vec<AutoReplyRule> {
-    vec![
-        AutoReplyRule {
-            id: "new_dxcc".into(),
-            enabled: true,
-            weight: 100.0,
-        },
-        AutoReplyRule {
-            id: "new_grid".into(),
-            enabled: true,
-            weight: 30.0,
-        },
-        AutoReplyRule {
-            id: "new_call".into(),
-            enabled: true,
-            weight: 20.0,
-        },
-        AutoReplyRule {
-            id: "worked_before".into(),
-            enabled: true,
-            weight: -100.0,
-        },
-        AutoReplyRule {
-            id: "positive_snr".into(),
-            enabled: true,
-            weight: 5.0,
-        },
-    ]
 }
 fn default_worked_calls_path() -> String {
     "logs/worked_calls.txt".into()
@@ -539,29 +452,11 @@ impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
             auto_operator: false,
-            auto_reply_cq: true,
-            auto_reply_new_grid: true,
-            auto_reply_new_dxcc: true,
-            reply_to_worked: false,
             auto_cq: false,
             cq_slot: default_cq_slot(),
             max_retries: default_max_retries(),
             idle_slots_before_cq: default_idle_slots_before_cq(),
             auto_cq_attempts: default_auto_cq_attempts(),
-        }
-    }
-}
-impl Default for AutoReplyConfig {
-    fn default() -> Self {
-        Self {
-            min_score: default_min_reply_score(),
-            rules: default_reply_rules(),
-            prefix_rules: Vec::new(),
-            distance_weight_enabled: false,
-            distance_weight_per_1000km: 0.0,
-            script_rules: Vec::new(),
-            script_enabled: false,
-            script_path: String::new(),
         }
     }
 }
@@ -766,10 +661,8 @@ fn validate_behavior(behavior: &BehaviorConfig) -> ConfigResult<()> {
 }
 
 fn validate_auto_reply(auto_reply: &AutoReplyConfig) -> ConfigResult<()> {
-    for rule in &auto_reply.rules {
-        if rule.id.trim().is_empty() {
-            return Err("auto_reply rule id must not be empty".into());
-        }
+    if auto_reply.script_enabled && auto_reply.script_path.trim().is_empty() {
+        return Err("auto_reply script_path must not be empty when script_enabled = true".into());
     }
     Ok(())
 }
@@ -896,10 +789,6 @@ fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
     }
     let mut behavior = toml::map::Map::new();
     for (old, new) in [
-        ("auto_reply_cq", "auto_reply_cq"),
-        ("auto_reply_new_grid", "auto_reply_new_grid"),
-        ("auto_reply_new_dxcc", "auto_reply_new_dxcc"),
-        ("reply_b4", "reply_to_worked"),
         ("cq_slot", "cq_slot"),
         ("max_retries", "max_retries"),
         ("idle_slots_before_cq", "idle_slots_before_cq"),
@@ -1141,10 +1030,6 @@ fn write_behavior(document: &mut DocumentMut, behavior: &BehaviorConfig) {
     let table = section(document, "behavior");
     set_bool(table, "auto_operator", behavior.auto_operator);
     set_bool(table, "auto_cq", behavior.auto_cq);
-    set_bool(table, "auto_reply_cq", behavior.auto_reply_cq);
-    set_bool(table, "auto_reply_new_grid", behavior.auto_reply_new_grid);
-    set_bool(table, "auto_reply_new_dxcc", behavior.auto_reply_new_dxcc);
-    set_bool(table, "reply_to_worked", behavior.reply_to_worked);
     set_int(table, "cq_slot", i64::from(behavior.cq_slot));
     set_int(table, "max_retries", i64::from(behavior.max_retries));
     set_int(
@@ -1161,62 +1046,6 @@ fn write_behavior(document: &mut DocumentMut, behavior: &BehaviorConfig) {
 
 fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
     let table = section(document, "auto_reply");
-    set_float(table, "min_score", f64::from(auto_reply.min_score));
-    let mut array = toml_edit::ArrayOfTables::new();
-    for rule in &auto_reply.rules {
-        let mut item = Table::new();
-        item["id"] = value(rule.id.as_str());
-        item["enabled"] = value(rule.enabled);
-        item["weight"] = value(f64::from(rule.weight));
-        array.push(item);
-    }
-    if auto_reply.rules.is_empty() {
-        table["rules"] = value(toml_edit::Array::new());
-    } else {
-        table["rules"] = Item::ArrayOfTables(array);
-    }
-    let mut prefix_array = toml_edit::ArrayOfTables::new();
-    for rule in &auto_reply.prefix_rules {
-        let mut item = Table::new();
-        item["enabled"] = value(rule.enabled);
-        let mut prefixes = toml_edit::Array::new();
-        for prefix in &rule.prefixes {
-            prefixes.push(prefix.as_str());
-        }
-        item["prefixes"] = value(prefixes);
-        item["delta"] = value(f64::from(rule.delta));
-        prefix_array.push(item);
-    }
-    if auto_reply.prefix_rules.is_empty() {
-        table["prefix_rules"] = value(toml_edit::Array::new());
-    } else {
-        table["prefix_rules"] = Item::ArrayOfTables(prefix_array);
-    }
-    set_bool(
-        table,
-        "distance_weight_enabled",
-        auto_reply.distance_weight_enabled,
-    );
-    set_float(
-        table,
-        "distance_weight_per_1000km",
-        f64::from(auto_reply.distance_weight_per_1000km),
-    );
-    let mut script_array = toml_edit::ArrayOfTables::new();
-    for rule in &auto_reply.script_rules {
-        let mut item = Table::new();
-        item["enabled"] = value(rule.enabled);
-        item["field"] = value(rule.field.as_str());
-        item["op"] = value(rule.op.as_str());
-        item["value"] = value(rule.value.as_str());
-        item["delta"] = value(f64::from(rule.delta));
-        script_array.push(item);
-    }
-    if auto_reply.script_rules.is_empty() {
-        table["script_rules"] = value(toml_edit::Array::new());
-    } else {
-        table["script_rules"] = Item::ArrayOfTables(script_array);
-    }
     set_bool(table, "script_enabled", auto_reply.script_enabled);
     set_str(table, "script_path", &auto_reply.script_path);
 }
@@ -1349,8 +1178,6 @@ grids_path = "grids.txt"
         assert_eq!(cfg.tx.tx_offset_hz, 1400.0);
         assert_eq!(cfg.tx.amplitude, 10000);
         assert_eq!(cfg.decode.low_freq_hz, 200.0);
-        assert!(!cfg.behavior.auto_reply_cq);
-        assert!(cfg.behavior.reply_to_worked);
         assert_eq!(cfg.behavior.max_retries, 7);
         assert_eq!(cfg.behavior.auto_cq_attempts, 4);
         assert_eq!(cfg.logging.run_log_dir, "runlogs");

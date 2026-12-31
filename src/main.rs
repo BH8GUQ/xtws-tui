@@ -14,7 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod audio;
 mod auto_reply;
+mod check;
 mod config;
+mod daemon;
 mod dxcc;
 mod engine;
 mod logs;
@@ -23,6 +25,7 @@ mod lua_script;
 mod modem;
 mod qso;
 mod rig;
+mod script_tool;
 mod ui;
 
 /// Resolves config.toml from XTWS_CONFIG, current directory, executable directory,
@@ -51,6 +54,52 @@ fn config_path() -> PathBuf {
 /// Program entry point.
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--debug-script") {
+        unsafe {
+            std::env::set_var("XTWS_DEBUG_SCRIPT", "1");
+        }
+    }
+    if args.iter().any(|arg| arg == "--check") {
+        let config_file = config::ConfigFile::new(config_path());
+        let config = match config_file.load() {
+            Ok(config) => config,
+            Err(error) => {
+                println!("[FAIL] config: {error}");
+                std::process::exit(1);
+            }
+        };
+        if !check::run_check(&config) {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(position) = args.iter().position(|arg| arg == "--test-script") {
+        let Some(path) = args.get(position + 1) else {
+            eprintln!("--test-script requires a candidate JSON path");
+            std::process::exit(2);
+        };
+        let config_file = config::ConfigFile::new(config_path());
+        let config = match config_file.load() {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("config load failed: {error}");
+                std::process::exit(1);
+            }
+        };
+        let script_path = config.auto_reply.script_path.trim();
+        if script_path.is_empty() {
+            eprintln!("auto_reply.script_path is empty");
+            std::process::exit(1);
+        }
+        if let Err(error) = dxcc::init_default() {
+            eprintln!("warning: dxcc table not loaded: {error}");
+        }
+        if let Err(error) = script_tool::run_test_script(path, script_path) {
+            eprintln!("test-script failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(position) = args.iter().position(|arg| arg == "--wav") {
         let Some(path) = args.get(position + 1) else {
             eprintln!("--wav requires a WAV file path");
@@ -62,12 +111,19 @@ pub fn main() {
         }
         return;
     }
-    let headless = args.iter().any(|arg| arg == "--no-tui")
+    if args.iter().any(|arg| arg == "--headless") {
+        if let Err(error) = run_application(true) {
+            eprintln!("fatal: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let no_tui = args.iter().any(|arg| arg == "--no-tui")
         || !std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let result = if headless {
+    let result = if no_tui {
         run_headless()
     } else {
-        run_application()
+        run_application(false)
     };
     if let Err(e) = result {
         eprintln!("fatal: {e}");
@@ -80,6 +136,8 @@ fn run_wav(path: &str) -> Result<(), Box<dyn Error>> {
     use std::io::Write;
     let config_file = config::ConfigFile::new(config_path());
     let config = config_file.load()?;
+    let _lock =
+        daemon::InstanceLock::acquire().map_err(|error| -> Box<dyn Error> { error.into() })?;
     let protocol = config.frequency.protocol.clone();
     let slot = modem::slot_for_protocol(&protocol);
     let target_rate = 12_000u32;
@@ -164,6 +222,27 @@ fn read_wav(path: &str) -> Result<(u32, Vec<i16>), Box<dyn Error>> {
     Ok((rate, mono))
 }
 
+/// Reopens the capture stream with linear backoff after a device error.
+fn reopen_capture(
+    audio_io: &audio::AudioIo,
+    rate: u32,
+    input: Option<&str>,
+) -> Option<audio::CaptureStream> {
+    for attempt in 1..=5u32 {
+        match audio_io.start_capture(rate, input) {
+            Ok(stream) => {
+                eprintln!("audio capture reconnected (attempt {attempt})");
+                return Some(stream);
+            }
+            Err(error) => {
+                eprintln!("audio reconnect attempt {attempt} failed: {error}");
+                thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
+            }
+        }
+    }
+    None
+}
+
 /// Plain-text decode mode (`--no-tui` or piped stdout): one decoded message per line.
 fn run_headless() -> Result<(), Box<dyn Error>> {
     use std::io::Write;
@@ -183,12 +262,14 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
     let input_name = input_override
         .as_deref()
         .or(config.audio.soundcard_input.as_deref());
-    let capture = audio_io
+    let mut capture = audio_io
         .start_capture(target_rate, input_name)
         .map_err(|e| e.to_string())?;
     let mut decoder =
         modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
     let shutdown = Arc::new(AtomicBool::new(false));
+    daemon::install_interrupt_bridge(Arc::clone(&shutdown));
+    let mut dt_monitor = daemon::DtMonitor::new();
     if !wait_until_next_slot_boundary(slot, &shutdown) {
         return Ok(());
     }
@@ -214,6 +295,9 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
         }
         if let Some(error) = capture.take_error() {
             eprintln!("capture error: {error}");
+            if let Some(fresh) = reopen_capture(&audio_io, target_rate, input_name) {
+                capture = fresh;
+            }
         }
         if pcm.len() < expected_len * 3 / 4 {
             eprintln!("slot {prev_index}: short audio ({} samples)", pcm.len());
@@ -240,6 +324,10 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
             pcm.len()
         );
         let results = decoder.decode(&pcm);
+        let dts: Vec<f64> = results.iter().map(|d| f64::from(d.dt_sec)).collect();
+        if let (Some(warning), _) = dt_monitor.observe(prev_index, &dts) {
+            eprintln!("{warning}");
+        }
         eprintln!("slot {prev_index}: {} decodes", results.len());
         for d in results {
             writeln!(
@@ -255,9 +343,11 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
 
 /// Runs the FT8 application loop: load config, initialize logs/audio, start the TUI,
 /// then keep processing slot-based decode and transmit cycles until shutdown.
-fn run_application() -> Result<(), Box<dyn Error>> {
+fn run_application(headless: bool) -> Result<(), Box<dyn Error>> {
     let config_file = config::ConfigFile::new(config_path());
     let config = config_file.load()?;
+    let _lock =
+        daemon::InstanceLock::acquire().map_err(|error| -> Box<dyn Error> { error.into() })?;
 
     // Create `config/dxcc.txt` on first run, then load it into the global table.
     if let Err(e) = dxcc::init_default() {
@@ -311,9 +401,31 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let ui_config = config.ui.clone();
     let ui_config_copy = config.clone();
     let ui_shutdown = Arc::clone(&shutdown);
-    let ui_thread = thread::spawn(move || {
-        let _ = ui::run_tui(ui_state, feed, ui_config, ui_config_copy, ui_shutdown);
-    });
+    let ui_thread = if headless {
+        drop(feed);
+        None
+    } else {
+        Some(thread::spawn(move || {
+            let _ = ui::run_tui(ui_state, feed, ui_config, ui_config_copy, ui_shutdown);
+        }))
+    };
+    let mut daemon_log = if headless {
+        daemon::install_interrupt_bridge(Arc::clone(&shutdown));
+        eprintln!(
+            "headless daemon starting: callsign={} protocol={} auto_operator={}",
+            config.station.callsign, protocol, config.behavior.auto_operator
+        );
+        match daemon::DaemonLog::new(&config.logging.run_log_dir) {
+            Ok(log) => Some(log),
+            Err(error) => {
+                eprintln!("daemon log unavailable: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut dt_monitor = daemon::DtMonitor::new();
 
     let poll_rig = rig.clone();
     let poll_state = Arc::clone(&state);
@@ -336,10 +448,6 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         config.behavior.max_retries,
         config.behavior.auto_cq_attempts,
         config.behavior.auto_cq,
-        config.behavior.auto_reply_cq,
-        config.behavior.auto_reply_new_grid,
-        config.behavior.auto_reply_new_dxcc,
-        config.behavior.reply_to_worked,
         config.behavior.idle_slots_before_cq,
         worked_set.clone(),
         worked_grids.clone(),
@@ -358,6 +466,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         } else {
             None
         };
+    if headless && lua_scorer.is_none() {
+        eprintln!(
+            "warning: auto-reply is script-only; configure auto_reply.script_path to reply automatically"
+        );
+    }
 
     if let Some(ref manual) = config.test.manual_tx {
         let parts: Vec<&str> = manual.split_whitespace().collect();
@@ -386,7 +499,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         run_log_store.append_tx(index, parity, tx_audio_hz, manual)?;
     }
 
-    let capture = audio_io
+    let mut capture = audio_io
         .start_capture(
             config.tx.sample_rate,
             config.audio.soundcard_input.as_deref(),
@@ -413,7 +526,9 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let (lotw_tx, lotw_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
     if !wait_until_next_slot_boundary(slot, &shutdown) {
-        let _ = ui_thread.join();
+        if let Some(handle) = ui_thread {
+            let _ = handle.join();
+        }
         return Ok(());
     }
     let _ = capture.take();
@@ -573,6 +688,13 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         }
         if let Some(error) = capture.take_error() {
             eprintln!("capture error: {error}");
+            if let Some(fresh) = reopen_capture(
+                &audio_io,
+                config.tx.sample_rate,
+                config.audio.soundcard_input.as_deref(),
+            ) {
+                capture = fresh;
+            }
         }
 
         let tx_slot_was_ours = skip_decode_slot == Some(prev_index);
@@ -585,13 +707,86 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                 Err(_) => break,
             };
             decoder.set_priority(&priority);
+            let target_call = qso.target_call().map(str::to_string);
+            let target_grid = qso.target_grid().map(str::to_string);
+            decoder.set_qso_ap_hint(&my_call, target_call.as_deref(), target_grid.as_deref());
             let results = decoder.decode(&pcm);
+            let decoded_count = results.len();
+            if headless {
+                use std::io::Write;
+                let dts: Vec<f64> = results.iter().map(|d| f64::from(d.dt_sec)).collect();
+                let (warning, inhibit) = dt_monitor.observe(prev_index, &dts);
+                if let Some(warning) = warning {
+                    eprintln!("{warning}");
+                    if let Some(log) = daemon_log.as_mut() {
+                        log.event(
+                            "dt_warning",
+                            &[("slot", &prev_index.to_string()), ("message", &warning)],
+                        );
+                    }
+                }
+                if inhibit {
+                    let disabled = match state.lock() {
+                        Ok(mut guard) => {
+                            let was_enabled = guard.tx_enabled;
+                            guard.tx_enabled = false;
+                            was_enabled
+                        }
+                        Err(_) => false,
+                    };
+                    if disabled {
+                        eprintln!(
+                            "TX disabled: decoded DT exceeds 1s; check clock or audio timing"
+                        );
+                        if let Some(log) = daemon_log.as_mut() {
+                            log.event("tx_inhibited", &[("reason", "dt_over_1s")]);
+                        }
+                    }
+                }
+                let stdout = std::io::stdout();
+                let mut out = stdout.lock();
+                for d in &results {
+                    let _ = writeln!(
+                        out,
+                        "{}\t{:+.0}\t{:.1}\t{:+.2}\t{}",
+                        prev_index, d.snr_db, d.freq_hz, d.dt_sec, d.text
+                    );
+                    if let Some(log) = daemon_log.as_mut() {
+                        log.event(
+                            "decode",
+                            &[
+                                ("slot", &prev_index.to_string()),
+                                ("snr", &format!("{:+.0}", d.snr_db)),
+                                ("freq", &format!("{:.1}", d.freq_hz)),
+                                ("dt", &format!("{:+.2}", d.dt_sec)),
+                                ("text", &d.text),
+                            ],
+                        );
+                    }
+                }
+                let _ = out.flush();
+            }
             qso.on_decode(&results, prev_parity, prev_index);
             if !auto_mode_enabled(&state) && qso.state_name() == "CQ" && !qso.is_manual_cq_active()
             {
                 qso.stop_manual_cq();
             }
+            let previous_qso_state = last_qso_state.clone();
             sync_qso_to_ui(&state, &qso, &mut last_qso_state);
+            if headless {
+                if previous_qso_state != last_qso_state {
+                    eprintln!("qso state: {} -> {}", previous_qso_state, last_qso_state);
+                    if let Some(log) = daemon_log.as_mut() {
+                        log.event(
+                            "qso_state",
+                            &[("from", &previous_qso_state), ("to", &last_qso_state)],
+                        );
+                    }
+                }
+                if let Some(log) = daemon_log.as_ref() {
+                    log.heartbeat(prev_index, decoded_count, &last_qso_state);
+                }
+            }
             if auto_mode_enabled(&state) && qso.state_name() == "Idle" && !qso.is_manual_cq_active()
             {
                 let candidates = auto_reply::extract_cq_candidates(&results, &my_call);
@@ -603,7 +798,6 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         my_grid: config.station.grid.clone(),
                     };
                     let outcome = auto_reply::evaluate_with_script(
-                        &config.auto_reply,
                         &candidates,
                         &worked_ctx,
                         lua_scorer.as_ref(),
@@ -882,7 +1076,12 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     }
 
     drop(capture);
-    let _ = ui_thread.join();
+    if let Some(handle) = ui_thread {
+        let _ = handle.join();
+    }
+    if headless {
+        eprintln!("headless daemon stopped");
+    }
     Ok(())
 }
 

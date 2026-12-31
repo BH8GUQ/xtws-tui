@@ -68,10 +68,6 @@ ft4_start_delay_seconds = 0.5
 # Automatic operator: pick the best candidate and reply without user input.
 auto_operator = false
 auto_cq = false
-auto_reply_cq = true
-auto_reply_new_grid = true
-auto_reply_new_dxcc = true
-reply_to_worked = false
 # CQ transmit parity: 0 = even slots, 1 = odd slots.
 cq_slot = 0
 # Max retries inside an active QSO before giving up.
@@ -82,41 +78,8 @@ idle_slots_before_cq = 0
 auto_cq_attempts = 10
 
 [auto_reply]
-# Minimum weighted score a candidate needs before the auto operator answers.
-min_score = 1.0
-
-# Weighted scoring rules for automatic replies. Toggle `enabled` or edit `weight`.
-[[auto_reply.rules]]
-id = "new_dxcc"
-enabled = true
-weight = 100.0
-
-[[auto_reply.rules]]
-id = "new_grid"
-enabled = true
-weight = 30.0
-
-[[auto_reply.rules]]
-id = "new_call"
-enabled = true
-weight = 20.0
-
-[[auto_reply.rules]]
-id = "worked_before"
-enabled = true
-weight = -100.0
-
-[[auto_reply.rules]]
-id = "positive_snr"
-enabled = true
-weight = 5.0
-
-# [[auto_reply.prefix_rules]]
-# enabled = true
-# prefixes = ["JA", "BY"]
-# delta = 10.0
-
-# Advanced Lua scoring hook. See README for the script interface.
+# Auto-reply decisions are made entirely by the Lua script: return a finite
+# positive score to accept a candidate (highest wins), 0/negative to reject.
 script_enabled = false
 script_path = "config/auto_reply.lua"
 

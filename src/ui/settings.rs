@@ -61,20 +61,10 @@ pub enum Field {
     Amplitude,
     TxPower,
     AutoOperator,
-    AutoReplyCq,
-    AutoReplyNewGrid,
-    AutoReplyNewDxcc,
-    ReplyToWorked,
     CqSlot,
     MaxRetries,
     IdleBeforeCq,
     AutoCqAttempts,
-    MinScore,
-    RuleEnabled(usize),
-    RuleWeight(usize),
-    PrefixEnabled(usize),
-    PrefixList(usize),
-    PrefixDelta(usize),
     ScriptEnabled,
     ScriptPath,
     WorkedCallsPath,
@@ -158,30 +148,12 @@ impl SettingsState {
             6 => vec![
                 Field::AutoOperator,
                 Field::AutoCq,
-                Field::AutoReplyCq,
-                Field::AutoReplyNewGrid,
-                Field::AutoReplyNewDxcc,
-                Field::ReplyToWorked,
                 Field::CqSlot,
                 Field::MaxRetries,
                 Field::IdleBeforeCq,
                 Field::AutoCqAttempts,
             ],
-            7 => {
-                let mut fields = vec![Field::MinScore];
-                for index in 0..self.config.auto_reply.rules.len() {
-                    fields.push(Field::RuleEnabled(index));
-                    fields.push(Field::RuleWeight(index));
-                }
-                for index in 0..self.config.auto_reply.prefix_rules.len() {
-                    fields.push(Field::PrefixEnabled(index));
-                    fields.push(Field::PrefixList(index));
-                    fields.push(Field::PrefixDelta(index));
-                }
-                fields.push(Field::ScriptEnabled);
-                fields.push(Field::ScriptPath);
-                fields
-            }
+            7 => vec![Field::ScriptEnabled, Field::ScriptPath],
             8 => vec![Field::WorkedCallsPath, Field::WorkedGridsPath],
             9 => vec![
                 Field::RunLogDir,
@@ -439,12 +411,6 @@ fn is_bool(field: Field) -> bool {
         Field::Duplex
             | Field::AutoOperator
             | Field::AutoCq
-            | Field::AutoReplyCq
-            | Field::AutoReplyNewGrid
-            | Field::AutoReplyNewDxcc
-            | Field::ReplyToWorked
-            | Field::RuleEnabled(_)
-            | Field::PrefixEnabled(_)
             | Field::ShowRx
             | Field::ShowTx
             | Field::ShowEvt
@@ -520,40 +486,10 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::TxPower => t(zh, "Default power %", "默认功率 %").into(),
         Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
         Field::AutoCq => t(zh, "Auto CQ", "自动 CQ").into(),
-        Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
-        Field::AutoReplyNewGrid => t(zh, "Reply new grid", "回复新网格").into(),
-        Field::AutoReplyNewDxcc => t(zh, "Reply new DXCC", "回复新 DXCC").into(),
-        Field::ReplyToWorked => t(zh, "Reply to worked", "回复已通联").into(),
         Field::CqSlot => t(zh, "CQ slot", "CQ 时隙").into(),
         Field::MaxRetries => t(zh, "Max retries", "最大重试").into(),
         Field::IdleBeforeCq => t(zh, "Idle slots before CQ", "空闲时隙后发 CQ").into(),
         Field::AutoCqAttempts => t(zh, "Auto CQ attempts", "自动 CQ 次数").into(),
-        Field::MinScore => t(zh, "Min score", "最低得分").into(),
-        Field::RuleEnabled(index) => format!(
-            "{}[{index}] {}",
-            t(zh, "rule", "规则"),
-            t(zh, "enabled", "启用")
-        ),
-        Field::RuleWeight(index) => format!(
-            "{}[{index}] {}",
-            t(zh, "rule", "规则"),
-            t(zh, "weight", "权重")
-        ),
-        Field::PrefixEnabled(index) => format!(
-            "{}[{index}] {}",
-            t(zh, "prefix", "前缀"),
-            t(zh, "enabled", "启用")
-        ),
-        Field::PrefixList(index) => format!(
-            "{}[{index}] {}",
-            t(zh, "prefix", "前缀"),
-            t(zh, "list", "前缀列表")
-        ),
-        Field::PrefixDelta(index) => format!(
-            "{}[{index}] {}",
-            t(zh, "prefix", "前缀"),
-            t(zh, "delta", "加减分")
-        ),
         Field::ScriptEnabled => t(zh, "Lua script", "Lua 脚本").into(),
         Field::ScriptPath => t(zh, "Lua script file", "Lua 脚本文件").into(),
         Field::WorkedCallsPath => t(zh, "Worked calls file", "已通联呼号文件").into(),
@@ -585,37 +521,9 @@ pub fn label(field: Field, zh: bool) -> String {
     }
 }
 
-/// Label including rule ids for the auto-reply rule fields.
-pub fn label_with_config(config: &Config, field: Field, zh: bool) -> String {
-    match field {
-        Field::RuleEnabled(index) => {
-            let id = config
-                .auto_reply
-                .rules
-                .get(index)
-                .map(|rule| rule.id.as_str())
-                .unwrap_or("");
-            format!(
-                "{}[{index}:{id}] {}",
-                t(zh, "rule", "规则"),
-                t(zh, "enabled", "启用")
-            )
-        }
-        Field::RuleWeight(index) => {
-            let id = config
-                .auto_reply
-                .rules
-                .get(index)
-                .map(|rule| rule.id.as_str())
-                .unwrap_or("");
-            format!(
-                "{}[{index}:{id}] {}",
-                t(zh, "rule", "规则"),
-                t(zh, "weight", "权重")
-            )
-        }
-        _ => label(field, zh),
-    }
+/// Returns the label for a settings field (kept as a wrapper for UI callers).
+pub fn label_with_config(_config: &Config, field: Field, zh: bool) -> String {
+    label(field, zh)
 }
 
 pub fn value(config: &Config, field: Field) -> String {
@@ -646,20 +554,10 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::TxPower => config.tx.power_percent.to_string(),
         Field::AutoOperator => config.behavior.auto_operator.to_string(),
         Field::AutoCq => config.behavior.auto_cq.to_string(),
-        Field::AutoReplyCq => config.behavior.auto_reply_cq.to_string(),
-        Field::AutoReplyNewGrid => config.behavior.auto_reply_new_grid.to_string(),
-        Field::AutoReplyNewDxcc => config.behavior.auto_reply_new_dxcc.to_string(),
-        Field::ReplyToWorked => config.behavior.reply_to_worked.to_string(),
         Field::CqSlot => config.behavior.cq_slot.to_string(),
         Field::MaxRetries => config.behavior.max_retries.to_string(),
         Field::IdleBeforeCq => config.behavior.idle_slots_before_cq.to_string(),
         Field::AutoCqAttempts => config.behavior.auto_cq_attempts.to_string(),
-        Field::MinScore => format!("{:.1}", config.auto_reply.min_score),
-        Field::RuleEnabled(index) => config.auto_reply.rules[index].enabled.to_string(),
-        Field::RuleWeight(index) => format!("{:.1}", config.auto_reply.rules[index].weight),
-        Field::PrefixEnabled(index) => config.auto_reply.prefix_rules[index].enabled.to_string(),
-        Field::PrefixList(index) => config.auto_reply.prefix_rules[index].prefixes.join(","),
-        Field::PrefixDelta(index) => format!("{:.1}", config.auto_reply.prefix_rules[index].delta),
         Field::ScriptEnabled => config.auto_reply.script_enabled.to_string(),
         Field::ScriptPath => config.auto_reply.script_path.clone(),
         Field::WorkedCallsPath => config.reporting.worked_calls_path.clone(),
@@ -855,27 +753,6 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
             config.behavior.auto_cq_attempts =
                 (config.behavior.auto_cq_attempts as i64 + direction).max(1) as u32
         }
-        Field::MinScore => config.auto_reply.min_score += direction as f32,
-        Field::RuleEnabled(index) => {
-            if let Some(rule) = config.auto_reply.rules.get_mut(index) {
-                rule.enabled = !rule.enabled;
-            }
-        }
-        Field::RuleWeight(index) => {
-            if let Some(rule) = config.auto_reply.rules.get_mut(index) {
-                rule.weight += direction as f32;
-            }
-        }
-        Field::PrefixEnabled(index) => {
-            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
-                rule.enabled = !rule.enabled;
-            }
-        }
-        Field::PrefixDelta(index) => {
-            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
-                rule.delta += direction as f32;
-            }
-        }
         Field::ScriptEnabled => {
             config.auto_reply.script_enabled = !config.auto_reply.script_enabled;
         }
@@ -902,14 +779,6 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::Duplex => config.radio.duplex = !config.radio.duplex,
         Field::AutoOperator => config.behavior.auto_operator = !config.behavior.auto_operator,
         Field::AutoCq => config.behavior.auto_cq = !config.behavior.auto_cq,
-        Field::AutoReplyCq => config.behavior.auto_reply_cq = !config.behavior.auto_reply_cq,
-        Field::AutoReplyNewGrid => {
-            config.behavior.auto_reply_new_grid = !config.behavior.auto_reply_new_grid
-        }
-        Field::AutoReplyNewDxcc => {
-            config.behavior.auto_reply_new_dxcc = !config.behavior.auto_reply_new_dxcc
-        }
-        Field::ReplyToWorked => config.behavior.reply_to_worked = !config.behavior.reply_to_worked,
         Field::ShowRx => config.ui.show_rx = !config.ui.show_rx,
         Field::ShowTx => config.ui.show_tx = !config.ui.show_tx,
         Field::ShowEvt => config.ui.show_evt = !config.ui.show_evt,
@@ -1016,26 +885,6 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
         Field::MaxRetries => config.behavior.max_retries = parse_u32(trimmed)?,
         Field::IdleBeforeCq => config.behavior.idle_slots_before_cq = parse_u32(trimmed)?,
         Field::AutoCqAttempts => config.behavior.auto_cq_attempts = parse_u32(trimmed)?,
-        Field::MinScore => config.auto_reply.min_score = parse_f32(trimmed)?,
-        Field::RuleWeight(index) => {
-            if let Some(rule) = config.auto_reply.rules.get_mut(index) {
-                rule.weight = parse_f32(trimmed)?;
-            }
-        }
-        Field::PrefixList(index) => {
-            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
-                rule.prefixes = trimmed
-                    .split(',')
-                    .map(|prefix| prefix.trim().to_ascii_uppercase())
-                    .filter(|prefix| !prefix.is_empty())
-                    .collect();
-            }
-        }
-        Field::PrefixDelta(index) => {
-            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
-                rule.delta = parse_f32(trimmed)?;
-            }
-        }
         Field::ScriptPath => config.auto_reply.script_path = trimmed.to_string(),
         Field::RunKeepDays => config.logging.run_keep_days = parse_u32(trimmed)?,
         Field::RunMemLines => {
@@ -1277,20 +1126,6 @@ mod tests {
     }
 
     #[test]
-    fn rules_are_listed_with_their_weights() {
-        let mut config = Config::default();
-        assert!(adjust(&mut config, Field::RuleWeight(0), 1));
-        assert_eq!(
-            value(&config, Field::RuleWeight(0)),
-            format!("{:.1}", config.auto_reply.rules[0].weight)
-        );
-        let label_text = label_with_config(&config, Field::RuleWeight(0), false);
-        assert!(label_text.contains(&config.auto_reply.rules[0].id));
-        let enabled_label = label_with_config(&config, Field::RuleEnabled(1), false);
-        assert!(enabled_label.contains(&config.auto_reply.rules[1].id));
-    }
-
-    #[test]
     fn enum_cycles_are_case_insensitive_and_use_config_values() {
         let mut config = Config::default();
         config.radio.ptt_method = "cat".into();
@@ -1329,8 +1164,6 @@ mod tests {
         let mut config = Config::default();
         assert!(set_text(&mut config, Field::TxOffsetHz, "NaN").is_err());
         assert!(set_text(&mut config, Field::TxOffsetHz, "inf").is_err());
-        assert!(set_text(&mut config, Field::MinScore, "NaN").is_err());
-        assert!(set_text(&mut config, Field::RuleWeight(0), "inf").is_err());
         assert!(set_text(&mut config, Field::DialMhz, "NaN").is_err());
         assert!(set_text(&mut config, Field::DialMhz, "inf").is_err());
         assert!(set_text(&mut config, Field::TxOffsetHz, "1400").is_ok());
