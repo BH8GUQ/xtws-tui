@@ -211,9 +211,9 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Tx;
     let title = if focused {
-        t(zh, "▶ DX Call / TX Messages", "▶ DX 呼号 / 发送消息")
+        t(zh, "▶ TX Messages", "▶ 发送消息")
     } else {
-        t(zh, "  DX Call / TX Messages", "  DX 呼号 / 发送消息")
+        t(zh, "  TX Messages", "  发送消息")
     };
     let block = panel(
         title,
@@ -227,41 +227,23 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let dx_call = state.dx_call.clone().unwrap_or_else(|| "----".to_string());
     let header = Line::from(vec![
         Span::styled(
-            format!(" {}: ", t(zh, "DX Call", "DX 呼号")),
+            format!(" {}: ", t(zh, "DX", "呼号")),
             Style::default().fg(Color::DarkGray),
         ),
         Span::styled(
-            format!("{:<10}", dx_call),
+            format!("{dx_call:<10}"),
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {}: ", t(zh, "My Grid", "本国网格")),
+            format!(" {}: ", t(zh, "Grid", "网格")),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(
-            format!("{} {}", state.my_call, state.my_grid),
-            Style::default().fg(Color::Cyan),
-        ),
+        Span::styled(state.my_grid.clone(), Style::default().fg(Color::Cyan)),
     ]);
-    let sub_header = Line::from(vec![
-        Span::styled(
-            format!(" {}: ", t(zh, "Active slot", "当前消息")),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::styled(
-            format!("TX{}", state.tx_slot + 1),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            t(zh, "   (↑↓ select, Enter send)", "   (↑↓ 选择，Enter 发射)"),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]);
-    let mut lines = vec![header, sub_header];
+    let mut lines = vec![header];
+
     let messages = tx_slot_messages(state);
     let theme = super::theme::global();
     for (index, (label, message)) in messages.iter().enumerate() {
@@ -301,12 +283,12 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
             Span::styled(marker, Style::default().fg(theme.muted)),
         ]));
     }
-    let list_y = inner.y + 2;
+    let list_y = inner.y + 1;
     state.hit_rects.tx_list = Rect {
         x: inner.x,
         y: list_y,
         width: inner.width,
-        height: TX_ROWS_HEIGHT.min(inner.height.saturating_sub(2)),
+        height: TX_ROWS_HEIGHT.min(inner.height.saturating_sub(1)),
     };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -317,9 +299,9 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Radio;
     let title = if focused {
-        t(zh, "▶ Radio / Frequency", "▶ 电台 / 频率")
+        t(zh, "▶ Radio", "▶ 电台")
     } else {
-        t(zh, "  Radio / Frequency", "  电台 / 频率")
+        t(zh, "  Radio", "  电台")
     };
     let border = if focused {
         Color::Yellow
@@ -353,10 +335,6 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 Style::default()
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" {} ", t(zh, "f / click", "f / 点击")),
-                Style::default().fg(Color::DarkGray),
             ),
         ]),
         Line::from(vec![
@@ -535,9 +513,9 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Messages;
     let title = if focused {
-        t(zh, "▶ QSO Messages  TX / RX", "▶ 通联消息  发 / 收")
+        t(zh, "▶ QSO", "▶ 通联")
     } else {
-        t(zh, "  QSO Messages  TX / RX", "  通联消息  发 / 收")
+        t(zh, "  QSO", "  通联")
     };
     let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
     let inner = block.inner(area);
@@ -570,11 +548,7 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
     if lines.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(
-                    zh,
-                    " no QSO messages yet - TX and received replies appear here",
-                    " 暂无通联消息，发出的 TX 和收到的回复会显示在这里",
-                ),
+                t(zh, " no QSO messages yet", " 暂无通联消息"),
                 Style::default().fg(Color::DarkGray),
             )),
             inner,

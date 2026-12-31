@@ -58,6 +58,7 @@ pub enum Field {
     SampleRate,
     TxOffsetHz,
     Amplitude,
+    TxPower,
     AutoOperator,
     AutoReplyCq,
     AutoReplyNewGrid,
@@ -146,7 +147,12 @@ impl SettingsState {
             ],
             3 => vec![Field::Protocol, Field::DialMhz],
             4 => vec![Field::LowFreqHz, Field::HighFreqHz],
-            5 => vec![Field::SampleRate, Field::TxOffsetHz, Field::Amplitude],
+            5 => vec![
+                Field::TxPower,
+                Field::SampleRate,
+                Field::TxOffsetHz,
+                Field::Amplitude,
+            ],
             6 => vec![
                 Field::AutoOperator,
                 Field::AutoCq,
@@ -493,6 +499,7 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::SampleRate => t(zh, "TX sample rate", "发射采样率").into(),
         Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
         Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
+        Field::TxPower => t(zh, "Default power %", "默认功率 %").into(),
         Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
         Field::AutoCq => t(zh, "Auto CQ", "自动 CQ").into(),
         Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
@@ -617,6 +624,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::SampleRate => config.tx.sample_rate.to_string(),
         Field::TxOffsetHz => format!("{:.0}", config.tx.tx_offset_hz),
         Field::Amplitude => config.tx.amplitude.to_string(),
+        Field::TxPower => config.tx.power_percent.to_string(),
         Field::AutoOperator => config.behavior.auto_operator.to_string(),
         Field::AutoCq => config.behavior.auto_cq.to_string(),
         Field::AutoReplyCq => config.behavior.auto_reply_cq.to_string(),
@@ -805,6 +813,10 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
             config.tx.amplitude =
                 (config.tx.amplitude as i64 + direction * 500).clamp(100, 30000) as i16
         }
+        Field::TxPower => {
+            config.tx.power_percent =
+                (i64::from(config.tx.power_percent) + direction * 5).clamp(0, 100) as u8
+        }
         Field::PollIntervalMs => {
             config.radio.poll_interval_ms =
                 (config.radio.poll_interval_ms as i64 + direction * 50).max(100) as u64
@@ -980,6 +992,11 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             config.tx.amplitude = trimmed
                 .parse()
                 .map_err(|_| "invalid amplitude".to_string())?
+        }
+        Field::TxPower => {
+            config.tx.power_percent = trimmed
+                .parse()
+                .map_err(|_| "invalid power percent".to_string())?;
         }
         Field::CqSlot => {
             config.behavior.cq_slot = trimmed.parse().map_err(|_| "invalid slot".to_string())?

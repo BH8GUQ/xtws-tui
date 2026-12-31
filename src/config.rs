@@ -115,6 +115,8 @@ pub struct TxConfig {
     pub tx_offset_hz: f32,
     #[serde(default = "default_tx_amplitude")]
     pub amplitude: i16,
+    #[serde(default = "default_tx_power_percent")]
+    pub power_percent: u8,
     #[serde(default = "default_ft8_start_delay_seconds")]
     pub ft8_start_delay_seconds: f32,
     #[serde(default = "default_ft4_start_delay_seconds")]
@@ -345,6 +347,9 @@ fn default_sample_rate() -> u32 {
 fn default_tx_offset_hz() -> f32 {
     1_500.0
 }
+fn default_tx_power_percent() -> u8 {
+    66
+}
 fn default_tx_amplitude() -> i16 {
     20_000
 }
@@ -518,6 +523,7 @@ impl Default for TxConfig {
             sample_rate: default_sample_rate(),
             tx_offset_hz: default_tx_offset_hz(),
             amplitude: default_tx_amplitude(),
+            power_percent: default_tx_power_percent(),
             ft8_start_delay_seconds: default_ft8_start_delay_seconds(),
             ft4_start_delay_seconds: default_ft4_start_delay_seconds(),
         }
@@ -717,6 +723,9 @@ fn validate_decode(decode: &DecodeConfig) -> ConfigResult<()> {
 fn validate_tx(tx: &TxConfig, protocol: &str) -> ConfigResult<()> {
     if tx.sample_rate == 0 || tx.tx_offset_hz <= 0.0 || tx.amplitude <= 0 {
         return Err("tx sample_rate, tx_offset_hz and amplitude must be positive".into());
+    }
+    if tx.power_percent > 100 {
+        return Err("tx.power_percent must be 0..100".into());
     }
     let slot_seconds = if protocol.eq_ignore_ascii_case("FT4") {
         7.5
@@ -1096,6 +1105,7 @@ fn write_tx(document: &mut DocumentMut, tx: &TxConfig) {
     set_int(table, "sample_rate", i64::from(tx.sample_rate));
     set_float(table, "tx_offset_hz", f64::from(tx.tx_offset_hz));
     set_int(table, "amplitude", i64::from(tx.amplitude));
+    set_int(table, "power_percent", i64::from(tx.power_percent));
     set_float(
         table,
         "ft8_start_delay_seconds",

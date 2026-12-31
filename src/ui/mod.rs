@@ -171,7 +171,7 @@ impl UiState {
             mouse_enabled: true,
             pending_cq: false,
             tx_active: false,
-            tx_power_percent: amplitude_to_percent(config.tx.amplitude),
+            tx_power_percent: config.tx.power_percent.min(100),
             tx_enabled: true,
             auto_seq: true,
             call_first: false,
@@ -739,10 +739,6 @@ pub fn amplitude_for_percent(percent: u8) -> i16 {
     (100 + i32::from(percent.min(100)) * 299) as i16
 }
 
-pub fn amplitude_to_percent(amplitude: i16) -> u8 {
-    ((i32::from(amplitude).saturating_sub(100) / 299).clamp(0, 100)) as u8
-}
-
 pub fn parse_mhz(text: &str) -> Option<u64> {
     let value: f64 = text.trim().parse().ok()?;
     if !(0.1..=500.0).contains(&value) {
@@ -924,34 +920,34 @@ fn build_toolbar_lines(state: &UiState, width: u16) -> Vec<Line<'static>> {
     }
     let actions: Vec<&'static str> = match state.screen {
         Screen::Dashboard => vec![
-            t(zh, "Tab Pane", "Tab 切栏"),
-            t(zh, "←→ RX/TX", "←→ 收/发"),
-            t(zh, "Enter Reply/Send", "Enter 回复/发射"),
-            t(zh, "c CQ", "c 呼叫 CQ"),
+            t(zh, "Tab", "Tab 切栏"),
+            t(zh, "←→", "←→ 收/发"),
+            t(zh, "Enter", "Enter 回复/发射"),
+            t(zh, "c CQ", "c CQ"),
             t(zh, "a Auto", "a 自动"),
-            t(zh, "e AutoSeq", "e 自动序列"),
-            t(zh, "r Call1st", "r 先答"),
-            t(zh, "h HoldTx", "h 锁频"),
-            t(zh, "k AutoCQ", "k 自动 CQ"),
+            t(zh, "e Seq", "e 序列"),
+            t(zh, "r 1st", "r 先答"),
+            t(zh, "h Hold", "h 锁频"),
+            t(zh, "k CQ", "k 自动CQ"),
             t(zh, "o Parity", "o 时隙"),
-            t(zh, "+/- Tune", "+/- 调谐"),
+            t(zh, "+/-", "+/- 调谐"),
             t(zh, "s Step", "s 步进"),
-            t(zh, "f MHz", "f 频率"),
+            t(zh, "f Freq", "f 频率"),
             t(zh, "m Mode", "m 模式"),
-            t(zh, "PgUp/Dn Pwr", "PgUp/Dn 功率"),
-            t(zh, "t TxEn", "t 发射开关"),
+            t(zh, "PgUp/Dn", "PgUp/Dn 功率"),
+            t(zh, "t TX", "t 发射"),
             t(zh, "q Quit", "q 退出"),
         ],
         Screen::Settings => vec![
-            t(zh, "Tab Pane", "Tab 切块"),
-            t(zh, "↑↓ Select", "↑↓ 选择"),
-            t(zh, "←→ Change/Cycle", "←→ 修改/切换"),
-            t(zh, "Enter Edit", "Enter 编辑"),
+            t(zh, "Tab", "Tab 切块"),
+            t(zh, "↑↓", "↑↓ 选择"),
+            t(zh, "←→", "←→ 修改"),
+            t(zh, "Enter", "Enter 编辑"),
             t(zh, "q Quit", "q 退出"),
             t(zh, "Esc Back", "Esc 返回"),
         ],
         Screen::Logs => vec![
-            t(zh, "↑↓ Scroll", "↑↓ 滚动"),
+            t(zh, "↑↓", "↑↓ 滚动"),
             t(zh, "←→ File", "←→ 文件"),
             t(zh, "/ Filter", "/ 过滤"),
             t(zh, "t Follow", "t 跟随"),
@@ -1133,14 +1129,10 @@ fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         .status_message
         .clone()
         .unwrap_or_else(|| t(zh, "ready", "就绪").to_string());
-    let line = Line::from(vec![
-        Span::styled(
-            format!(" {} ", t(zh, "status", "状态")),
-            Style::default().fg(Color::Black).bg(Color::DarkGray),
-        ),
-        Span::raw(" "),
-        Span::styled(status, Style::default().fg(Color::Yellow)),
-    ]);
+    let line = Line::from(Span::styled(
+        format!(" {status}"),
+        Style::default().fg(Color::Yellow),
+    ));
     frame.render_widget(Paragraph::new(line), area);
 }
 
