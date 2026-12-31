@@ -59,7 +59,11 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
         "{} {}   {} {}",
         if focused { "▶" } else { " " },
         t(zh, "Band Activity", "频段活动"),
-        state.left_lines.len(),
+        state
+            .left_lines
+            .iter()
+            .filter(|line| !line.text.starts_with("---"))
+            .count(),
         t(zh, "lines", "条")
     );
     let block = panel(
