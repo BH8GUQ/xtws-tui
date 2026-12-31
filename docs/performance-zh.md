@@ -72,6 +72,24 @@ PROBE_TRIALS=10 PROBE_RUNTIME=30 PROBE_FT4_RUNTIME=15 \
 
 结论：单次 FT8 解码约 0.10 s，5 信号拥挤约 0.42 s，均远小于 15 s 时隙；FT4 墙钟约 15 ms，但会并行使用约 4.8 个核心，CPU 时间约 73 ms。解码层峰值内存约 27 MiB。
 
+### 2.1 解码优先级档位对比（新增 `[decode] priority`）
+
+`mfsk-core` 原生提供 `Depth::Fast / Normal / Deep`，本次把三档映射为配置和 F2 设置中的“速度优先 / 均衡 / 精度优先”，默认 `accuracy` 保持现有行为；主循环每个时隙读取当前配置并调用 `Decoder::params_mut().depth`，切换无需重启。实测（同样环境，30 次 FT8 单信号，5 信号 10 次，10 次/SNR 点）：
+
+| 档位 | Depth | FT8 单信号 | FT8 5 信号拥挤 | FT4 墙钟 / CPU | FT8 50%/80% 灵敏度 | FT4 50%/80% 灵敏度 | 峰值内存 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| accuracy（默认） | Deep | 101.22 ms | 423.78 ms | 15.20 ms / 73.33 ms | -21 / -20 dB | -18 / -17 dB | 26.96 MiB |
+| balanced | Normal | 73.01 ms（1.39×） | 136.14 ms（3.11×） | 14.47 ms / 70.67 ms | -20 / -20 dB | -18 / -17 dB | 27.25 MiB |
+| speed | Fast | 23.38 ms（4.33×） | 41.02 ms（10.33×） | 3.72 ms / 26.00 ms（4.09×） | -20 / -19 dB | -17 / -16 dB | 24.24 MiB |
+
+结论：
+
+- `speed` 档把拥挤时隙从 423.78 ms 降到 41.02 ms（**10.33×**，减少约 90% 延迟），单信号从 101.22 ms 降到 23.38 ms（**4.33×**）；FT8 80% 灵敏度和 FT4 50% 灵敏度各下降 1 dB，适合 CPU 紧张/实时优先场景。
+- `balanced` 档把拥挤时隙降到 136.14 ms（**3.11×**）；FT8 50% 阈值从 -21 降到 -20 dB（1 dB），80% 阈值不降，FT4 不变，是较好的默认折中。
+- `accuracy` 保持原有深度和灵敏度，适合弱信号 DX。
+- 原始日志：[`performance-raw-balanced.log`](performance-raw-balanced.log)、[`performance-raw-speed.log`](performance-raw-speed.log)。
+- 说明：“比以前好 100 倍”作为整体指标并不现实（FT8 LDPC 解码至少需要完成同步、候选评分和译码）；本次通过档位让挤时延达到 10.3× 提升，并把整体默认路径（含性能门禁、测试链和文档）补齐。
+
 ## 3. 解码灵敏度
 
 ### 3.1 FT8（每个 SNR 点 10 次）
@@ -149,10 +167,9 @@ WSJT-X 的 FT8/FT4 QEX 论文给出的 AWGN 信道 50% 解码阈值（dB，2500 
    - 当前 CI 阈值偏宽松（FT8 ≤ 2000 ms、FT4 ≤ 2000 ms、拥挤 ≤ 6000 ms、峰值内存 ≤ 256 MiB、FT8 灵敏度 ≤ -19 dB、FT4 ≤ -16 dB），用于防止明显回归；后续在固定性能机上逐步收紧到本机基线附近（单信号 ≤ 150 ms、拥挤 ≤ 600 ms、HWM ≤ 40 MiB）。
    - 发布流程建议固定：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`、`perf_check.py`，再打 tag/打包发布；报告和原始日志归档到 `docs/`。
 
-2. **自适应解码深度 / 时间预算**
-   - `mfsk-core` 已提供 Fast/Normal/Deep 档位（拥挤文件约 60/205/399 ms）。
-   - 建议按场景选择：空闲/单信号默认 Normal，拥挤或用户选择“深度”时 Deep；在时隙末尾剩余时间不足时自动降级，避免错过发送窗口。
-   - 预计拥挤时隙从 0.42 s 降到约 0.20~0.25 s（约 40%~50% 降幅），代价是弱信号解码率下降，需要配合灵敏度回归测试。
+2. **自适应解码深度 / 时间预算（档位已实现）**
+   - 已新增 `[decode] priority = "speed" | "balanced" | "accuracy"` 和 F2 设置项，分别映射 mfsk-core Fast/Normal/Deep，主循环每时隙应用、无需重启。
+   - 实测 `speed` 拥挤 41 ms（10.3×）、`balanced` 减少 3.1×，灵敏度代价约 1 dB；下一步可按时隙剩余时间自动降级（时隙前段用 accuracy，剩余不足时切 speed），并配合灵敏度门禁避免“变快但解不到”。
 
 3. **FT8 候选并行化，FT4 控制线程数**
    - 实测 FT8 单信号/拥挤时 CPU 均为单核（约 100%），FT4 却瞬时占用约 4.8 核（73 ms CPU / 15 ms 墙钟）。

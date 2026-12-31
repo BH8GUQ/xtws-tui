@@ -10,7 +10,7 @@
 //!
 //! Prints machine-readable lines prefixed with `PROBE` and a human summary.
 
-use mfsk_core::decoder::{Decoder, SlotInput};
+use mfsk_core::decoder::{Decoder, Depth, SlotInput};
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft4::Ft4;
 use mfsk_core::ft8::Ft8;
@@ -90,12 +90,7 @@ fn build_ft8_slot(snr_db: f64, noise_rng: &mut Rng) -> Vec<i16> {
     let signal_power = NOISE_SIGMA * NOISE_SIGMA * 10f64.powf((snr_db - NOISE_BASE_DB) / 10.0);
     let amplitude = ((2.0 * signal_power).sqrt().round() as i64).clamp(1, 30_000) as i16;
     let msg = pack77("CQ", "JA1ABC", "PM95").expect("pack message");
-    let mut frame = synthesize_i16::<Ft8>(
-        &message_to_tones::<Ft8>(&msg),
-        SAMPLE_RATE,
-        TX_OFFSET_HZ,
-        amplitude,
-    );
+    let mut frame = synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&msg), SAMPLE_RATE, TX_OFFSET_HZ, amplitude);
     frame.truncate(FT8_SAMPLES);
     let mut audio = vec![0i16; FT8_SAMPLES];
     for (i, &sample) in frame.iter().enumerate() {
@@ -103,21 +98,14 @@ fn build_ft8_slot(snr_db: f64, noise_rng: &mut Rng) -> Vec<i16> {
         audio[i] = (f64::from(sample) + noise).round().clamp(-32768.0, 32767.0) as i16;
     }
     for slot in audio.iter_mut().skip(frame.len()) {
-        *slot = (noise_rng.gaussian() * NOISE_SIGMA)
-            .round()
-            .clamp(-32768.0, 32767.0) as i16;
+        *slot = (noise_rng.gaussian() * NOISE_SIGMA).round().clamp(-32768.0, 32767.0) as i16;
     }
     audio
 }
 
 fn clean_ft8_slot() -> Vec<i16> {
     let msg = pack77("CQ", "JA1ABC", "PM95").expect("pack message");
-    let mut frame = synthesize_i16::<Ft8>(
-        &message_to_tones::<Ft8>(&msg),
-        SAMPLE_RATE,
-        TX_OFFSET_HZ,
-        16_000,
-    );
+    let mut frame = synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&msg), SAMPLE_RATE, TX_OFFSET_HZ, 16_000);
     frame.resize(FT8_SAMPLES, 0);
     frame
 }
@@ -139,21 +127,14 @@ fn build_ft4_slot(snr_db: f64, noise_rng: &mut Rng) -> Vec<i16> {
         audio[i] = (f64::from(sample) + noise).round().clamp(-32768.0, 32767.0) as i16;
     }
     for slot in audio.iter_mut().skip(frame.len()) {
-        *slot = (noise_rng.gaussian() * NOISE_SIGMA)
-            .round()
-            .clamp(-32768.0, 32767.0) as i16;
+        *slot = (noise_rng.gaussian() * NOISE_SIGMA).round().clamp(-32768.0, 32767.0) as i16;
     }
     audio
 }
 
 fn clean_ft4_slot() -> Vec<i16> {
     let msg = pack77("CQ", "JA1ABC", "PM95").expect("pack message");
-    let mut frame = synthesize_i16::<Ft4>(
-        &message_to_tones::<Ft4>(&msg),
-        SAMPLE_RATE,
-        TX_OFFSET_HZ,
-        16_000,
-    );
+    let mut frame = synthesize_i16::<Ft4>(&message_to_tones::<Ft4>(&msg), SAMPLE_RATE, TX_OFFSET_HZ, 16_000);
     frame.resize(FT4_SAMPLES, 0);
     frame
 }
@@ -169,8 +150,7 @@ fn crowded_ft8_slot() -> Vec<i16> {
     let mut audio = vec![0i32; FT8_SAMPLES];
     for (call, grid, offset) in signals {
         let msg = pack77("CQ", call, grid).expect("pack crowded message");
-        let frame =
-            synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&msg), SAMPLE_RATE, offset, 3_000);
+        let frame = synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&msg), SAMPLE_RATE, offset, 3_000);
         for (i, &sample) in frame.iter().enumerate().take(FT8_SAMPLES) {
             audio[i] += i32::from(sample);
         }
@@ -206,20 +186,17 @@ fn machine_info() -> String {
 }
 
 fn main() {
-    let trials: usize = env::var("PROBE_TRIALS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(10);
-    let runtime_iters: usize = env::var("PROBE_RUNTIME")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(30);
-    let ft4_iters: usize = env::var("PROBE_FT4_RUNTIME")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(15);
+    let trials: usize = env::var("PROBE_TRIALS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let runtime_iters: usize = env::var("PROBE_RUNTIME").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+    let ft4_iters: usize = env::var("PROBE_FT4_RUNTIME").ok().and_then(|v| v.parse().ok()).unwrap_or(15);
 
-    println!("PROBE machine={}", machine_info());
+    let priority = env::var("PROBE_PRIORITY").unwrap_or_else(|_| "accuracy".into());
+    let depth = match priority.as_str() {
+        "speed" => Depth::Fast,
+        "balanced" => Depth::Normal,
+        _ => Depth::Deep,
+    };
+    println!("PROBE machine={} priority={priority}", machine_info());
     let clean = clean_ft8_slot();
     let rms = signal_rms(&clean);
     println!(
@@ -228,6 +205,7 @@ fn main() {
 
     // Warm up decoder caches and allocator.
     let mut decoder = Decoder::<Ft8>::with_defaults();
+    decoder.params_mut().depth = depth;
     let _ = decoder.decode(&SlotInput::i16(&clean));
     let _ = decoder.decode(&SlotInput::i16(&clean));
 
@@ -265,7 +243,7 @@ fn main() {
     println!(
         "PROBE ft8_cpu mean_cpu_ms={:.2} cpu_percent={:.1} decoded_rows_avg={:.2}",
         mean_cpu * 1000.0,
-        mean_wall * 1000.0,
+        mean_cpu / mean_wall * 100.0,
         decoded_counts.iter().sum::<usize>() as f64 / decoded_counts.len() as f64
     );
     let rss_after = status_kb("VmRSS");
@@ -278,6 +256,7 @@ fn main() {
     // FT4 runtime.
     let ft4 = clean_ft4_slot();
     let mut ft4_decoder = Decoder::<Ft4>::with_defaults();
+    ft4_decoder.params_mut().depth = depth;
     let _ = ft4_decoder.decode(&SlotInput::i16(&ft4));
     let mut ft4_wall = Vec::with_capacity(ft4_iters);
     let mut ft4_cpu = Vec::with_capacity(ft4_iters);
@@ -305,6 +284,7 @@ fn main() {
     // Crowded band (5 signals) runtime.
     let crowded = crowded_ft8_slot();
     let mut crowd_decoder = Decoder::<Ft8>::with_defaults();
+    crowd_decoder.params_mut().depth = depth;
     let mut crowd_wall = Vec::new();
     let mut crowd_cpu = Vec::new();
     let mut crowd_rows = Vec::new();
@@ -333,6 +313,7 @@ fn main() {
     // Sensitivity sweep: one signal in noise, count decodes containing JA1ABC.
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut sens_decoder = Decoder::<Ft8>::with_defaults();
+    sens_decoder.params_mut().depth = depth;
     let mut threshold_50 = 0.0;
     let mut threshold_80 = 0.0;
     let mut found_50 = false;
@@ -369,6 +350,7 @@ fn main() {
     // FT4 sensitivity sweep (same noise model, 7.5 s slot).
     let mut ft4_rng = Rng(0xDEAD_BEEF_1234_5678);
     let mut ft4_sens_decoder = Decoder::<Ft4>::with_defaults();
+    ft4_sens_decoder.params_mut().depth = depth;
     let mut ft4_threshold_50 = 0.0;
     let mut ft4_found_50 = false;
     let mut ft4_threshold_80 = 0.0;
