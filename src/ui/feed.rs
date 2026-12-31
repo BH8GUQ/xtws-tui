@@ -137,7 +137,7 @@ pub fn extract_reply_call_from_line(line: &str, my_call: &str) -> Option<String>
     Some(p[1].to_string())
 }
 
-/// Tags a decoded line with work-state metadata like NewCall, NewGrid, and Working.
+/// Tags a decoded line with work-state metadata (NewCall, NewGrid, Working).
 pub fn tag_line_for_work_status(
     line: &str,
     my_call: &str,
@@ -201,7 +201,7 @@ pub fn tag_line_for_work_status(
     })
 }
 
-/// Returns whether the token looks like a valid Maidenhead grid square.
+/// Returns whether the token is a valid Maidenhead grid square.
 fn is_maidenhead_grid(s: &str) -> bool {
     match s {
         "RR73" | "RRR" | "73" => return false,

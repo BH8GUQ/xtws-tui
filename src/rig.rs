@@ -13,9 +13,9 @@ pub enum RigMode {
     None,
     Usb,
     Lsb,
-    /// WSJT-X "Data/Pkt" on the upper sideband (Hamlib `PKTUSB`).
+    /// Data/Pkt on upper sideband (Hamlib `PKTUSB`).
     DataUpper,
-    /// WSJT-X "Data/Pkt" on the lower sideband (Hamlib `PKTLSB`).
+    /// Data/Pkt on lower sideband (Hamlib `PKTLSB`).
     DataLower,
 }
 

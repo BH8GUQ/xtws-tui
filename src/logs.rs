@@ -175,7 +175,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
-// ADIF-style QSO log writer for completed contacts.
+// Writes completed contacts to an ADIF log.
 //
 // Contacts are stored per day in .adi files, with timestamp conversion and cleanup
 // logic provided here so higher-level code can focus on QSO flow.

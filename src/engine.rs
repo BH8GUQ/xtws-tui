@@ -20,7 +20,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const WORKER_TICK: Duration = Duration::from_millis(250);
 const TX_PLAY_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// WSJT-X "Rig mode" strings mapped to Hamlib modes.
+/// Rig mode setting strings mapped to Hamlib modes.
 pub fn rig_mode_from_setting(setting: &str) -> RigMode {
     match setting {
         "USB" => RigMode::Usb,
