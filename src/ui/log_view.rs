@@ -8,8 +8,7 @@ use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Color;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::fs;
 use std::io;
@@ -414,7 +413,7 @@ fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
         logs.files.len().max(1),
         file_name
     );
-    let block = panel(&title, Color::Green);
+    let block = panel(&title, super::theme::global().primary);
     let inner = block.inner(area);
     let lotw_status = lotw::status(&state.settings.config.lotw);
     let lotw_label = if state.settings.config.lotw.enabled
@@ -449,13 +448,17 @@ fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
         lotw_label
     );
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(summary), inner);
+    frame.render_widget(
+        Paragraph::new(Span::styled(summary, super::theme::global().text())),
+        inner,
+    );
 }
 
 fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState, zh: bool) {
+    let theme = super::theme::global();
     let block = panel(
         &format!("{}: {}", t(zh, "dir", "目录"), state.logs.directory),
-        Color::DarkGray,
+        theme.muted,
     );
     let inner = block.inner(area);
     let visible = inner.height as usize;
@@ -475,15 +478,27 @@ fn draw_log_lines(frame: &mut Frame, area: Rect, state: &mut UiState, zh: bool) 
         .iter()
         .skip(start)
         .take(visible)
-        .map(|line| Line::from(line.clone()))
+        .map(|line| Line::from(Span::styled(line.clone(), theme.text())))
         .collect();
     frame.render_widget(block, area);
     if lines.is_empty() {
-        let message = match &state.logs.last_error {
-            Some(error) => format!("{}: {error}", t(zh, "read error", "读取失败")),
-            None => t(zh, " no completed QSOs yet", " 暂无已完成的通联").to_string(),
+        let (message, style) = match &state.logs.last_error {
+            Some(error) => (
+                format!("{}: {error}", t(zh, "read error", "读取失败")),
+                super::theme::global().error,
+            ),
+            None => (
+                t(zh, " no completed QSOs yet", " 暂无已完成的通联").to_string(),
+                theme.muted,
+            ),
         };
-        frame.render_widget(Paragraph::new(message), inner);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                message,
+                super::theme::global().text().fg(style),
+            )),
+            inner,
+        );
     } else {
         frame.render_widget(Paragraph::new(lines), inner);
     }

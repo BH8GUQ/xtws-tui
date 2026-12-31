@@ -69,9 +69,9 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
     let block = panel(
         &title,
         if focused {
-            Color::Cyan
+            super::theme::global().focus
         } else {
-            Color::DarkGray
+            super::theme::global().muted
         },
     );
     let inner = block.inner(area);
@@ -179,10 +179,7 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
             let tag_style = if selected {
                 style
             } else if badge {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(color)
-                    .add_modifier(Modifier::BOLD)
+                theme.badge(color)
             } else {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
             };
@@ -243,32 +240,20 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     } else {
         t(zh, "  TX Messages", "  发送消息")
     };
-    let block = panel(
-        title,
-        if focused {
-            Color::Yellow
-        } else {
-            Color::DarkGray
-        },
-    );
+    let theme = super::theme::global();
+    let block = panel(title, if focused { theme.focus } else { theme.muted });
     let inner = block.inner(area);
     let dx_call = state.dx_call.clone().unwrap_or_else(|| "----".to_string());
     let header = Line::from(vec![
-        Span::styled(
-            format!(" {}: ", t(zh, "DX", "呼号")),
-            Style::default().fg(Color::DarkGray),
-        ),
+        Span::styled(format!(" {}: ", t(zh, "DX", "呼号")), theme.dim()),
         Span::styled(
             format!("{dx_call:<10}"),
             Style::default()
-                .fg(Color::Green)
+                .fg(theme.success)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            format!(" {}: ", t(zh, "Grid", "网格")),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::styled(state.my_grid.clone(), Style::default().fg(Color::Cyan)),
+        Span::styled(format!(" {}: ", t(zh, "Grid", "网格")), theme.dim()),
+        Span::styled(state.my_grid.clone(), theme.accent()),
     ]);
     let mut lines = vec![header];
 
@@ -331,13 +316,8 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     } else {
         t(zh, "  Radio", "  电台")
     };
-    let border = if focused {
-        Color::Yellow
-    } else if connected {
-        Color::Green
-    } else {
-        Color::Red
-    };
+    let theme = super::theme::global();
+    let border = if focused { theme.focus } else { theme.muted };
     let block = panel(title, border);
     let inner = block.inner(area);
     let frequency = match (&state.rig.input, state.rig.frequency_hz) {
@@ -354,26 +334,20 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let error = state.rig.last_error.clone().unwrap_or_default();
     let lines = vec![
         Line::from(vec![
-            Span::styled(
-                format!(" {}: ", t(zh, "Frequency", "频率")),
-                Style::default().fg(Color::DarkGray),
-            ),
+            Span::styled(format!(" {}: ", t(zh, "Frequency", "频率")), theme.dim()),
             Span::styled(
                 format!("{frequency:<14}"),
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(theme.success)
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
-            Span::styled(
-                format!(" {}: ", t(zh, "Mode", "模式")),
-                Style::default().fg(Color::DarkGray),
-            ),
+            Span::styled(format!(" {}: ", t(zh, "Mode", "模式")), theme.dim()),
             Span::styled(
                 format!("{mode:<10}"),
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
@@ -382,19 +356,20 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
                     t(zh, "Step", "步进"),
                     state.rig.step_hz() as f64 / 1000.0
                 ),
-                Style::default().fg(Color::Gray),
+                theme.text(),
             ),
         ]),
         Line::from(vec![
             Span::styled(
                 format!(" {connection} "),
-                Style::default().fg(if connected { Color::Green } else { Color::Red }),
+                Style::default().fg(if connected {
+                    theme.success
+                } else {
+                    theme.error
+                }),
             ),
-            Span::styled(
-                format!("{} ", state.rig.endpoint),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(error, Style::default().fg(Color::Red)),
+            Span::styled(format!("{} ", state.rig.endpoint), theme.dim()),
+            Span::styled(error, Style::default().fg(theme.error)),
         ]),
         flags_line(zh, state),
         flags_line_two(zh, state),
@@ -430,19 +405,20 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
 fn vertical_power_lines(height: u16, percent: u8, zh: bool) -> Vec<Line<'static>> {
     let rows = height.saturating_sub(1) as usize;
     let filled = ((usize::from(percent.min(100)) * rows) as f64 / 100.0).round() as usize;
+    let theme = super::theme::global();
     let color = if percent > 80 {
-        Color::Red
+        theme.error
     } else if percent > 40 {
-        Color::Yellow
+        theme.warning
     } else {
-        Color::Green
+        theme.success
     };
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!("{:>3}% ", percent),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(t(zh, "Pwr", "功率"), Style::default().fg(Color::DarkGray)),
+        Span::styled(t(zh, "Pwr", "功率"), theme.dim()),
     ])];
     for row in 0..rows {
         let is_filled = rows.saturating_sub(row) <= filled;
@@ -454,7 +430,7 @@ fn vertical_power_lines(height: u16, percent: u8, zh: bool) -> Vec<Line<'static>
         let style = if is_filled {
             Style::default().fg(color).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            theme.dim()
         };
         lines.push(Line::from(Span::styled(ch, style)));
     }
@@ -473,22 +449,22 @@ fn flags_line(zh: bool, state: &UiState) -> Line<'static> {
         Span::styled(
             format!(" {}:{} ", t(zh, "TxEn", "发射"), on(state.tx_enabled)),
             Style::default().fg(if state.tx_enabled {
-                Color::Green
+                super::theme::global().success
             } else {
-                Color::Red
+                super::theme::global().error
             }),
         ),
         Span::styled(
             format!(" {}:{} ", t(zh, "AutoSeq", "自动序列"), on(state.auto_seq)),
-            Style::default().fg(Color::Cyan),
+            super::theme::global().accent(),
         ),
         Span::styled(
             format!(" {}:{} ", t(zh, "Call1st", "先答"), on(state.call_first)),
-            Style::default().fg(Color::Cyan),
+            super::theme::global().accent(),
         ),
         Span::styled(
             format!(" {}:{} ", t(zh, "HoldTx", "锁频"), on(state.hold_tx_freq)),
-            Style::default().fg(Color::Cyan),
+            super::theme::global().accent(),
         ),
         Span::styled(
             format!(
@@ -500,7 +476,7 @@ fn flags_line(zh: bool, state: &UiState) -> Line<'static> {
                     t(zh, "ODD", "奇数")
                 }
             ),
-            Style::default().fg(Color::Cyan),
+            super::theme::global().accent(),
         ),
     ])
 }
@@ -517,9 +493,9 @@ fn flags_line_two(zh: bool, state: &UiState) -> Line<'static> {
         Span::styled(
             format!(" {}:{} ", t(zh, "AutoCQ", "自动 CQ"), on(state.auto_cq)),
             Style::default().fg(if state.auto_cq {
-                Color::Green
+                super::theme::global().success
             } else {
-                Color::DarkGray
+                super::theme::global().muted
             }),
         ),
         Span::styled(
@@ -529,9 +505,9 @@ fn flags_line_two(zh: bool, state: &UiState) -> Line<'static> {
                 on(state.auto_enabled)
             ),
             Style::default().fg(if state.auto_enabled {
-                Color::Magenta
+                super::theme::global().primary
             } else {
-                Color::DarkGray
+                super::theme::global().muted
             }),
         ),
     ])
@@ -545,7 +521,8 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
     } else {
         t(zh, "  QSO", "  通联")
     };
-    let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
+    let theme = super::theme::global();
+    let block = panel(title, if focused { theme.focus } else { theme.muted });
     let inner = block.inner(area);
     state.hit_rects.qso_panel = inner;
     let visible = inner.height as usize;
@@ -564,17 +541,14 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
                 && let Some(rendered) =
                     super::feed::render_divider_line(&line.text, usize::from(inner.width))
             {
-                return Line::from(Span::styled(
-                    rendered,
-                    Style::default().fg(super::theme::global().muted),
-                ));
+                return Line::from(Span::styled(rendered, theme.dim()));
             }
             let style = if let Some(tag) = &line.tag {
                 Style::default().fg(color_from_key(tag.color_key, ui_config))
             } else if line.text.contains(" TX ") {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(theme.warning)
             } else {
-                Style::default().fg(Color::White)
+                theme.text()
             };
             Line::from(Span::styled(line.text.clone(), style))
         })
@@ -584,7 +558,7 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_conf
         frame.render_widget(
             Paragraph::new(Span::styled(
                 t(zh, " no QSO messages yet", " 暂无通联消息"),
-                Style::default().fg(Color::DarkGray),
+                theme.dim(),
             )),
             inner,
         );

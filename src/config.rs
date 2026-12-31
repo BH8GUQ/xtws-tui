@@ -778,6 +778,15 @@ fn validate_paths(reporting: &ReportingConfig, logging: &LoggingConfig) -> Confi
     Ok(())
 }
 
+fn valid_color(value: &str) -> bool {
+    let value = value.trim();
+    if VALID_COLORS.contains(&value.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
     if ui.refresh_ms == 0 || !(52..=80).contains(&ui.left_percent) {
         return Err("ui.refresh_ms must be > 0 and left_percent in 52..80".into());
@@ -793,7 +802,7 @@ fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
         &ui.color_worked,
         &ui.color_rx_to_me,
     ] {
-        if !VALID_COLORS.contains(&color.as_str()) {
+        if !valid_color(color) {
             return Err(format!("invalid color name: {color}").into());
         }
     }
@@ -1381,5 +1390,17 @@ network_port = 0
         assert_eq!(reloaded.station.callsign, "NEW1AB");
         assert_eq!(reloaded.radio.network_port, 4540);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepts_hex_ui_colors() {
+        let mut ui = UiConfig {
+            color_new_call: "#12ABEF".into(),
+            color_working: "FF8800".into(),
+            ..UiConfig::default()
+        };
+        assert!(validate_ui(&ui).is_ok());
+        ui.color_new_call = "notacolor".into();
+        assert!(validate_ui(&ui).is_err());
     }
 }

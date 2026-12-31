@@ -1,6 +1,6 @@
 //! Central semantic color slots and terminal color-capability fallbacks.
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl Theme {
         let mut theme = Self {
             capability,
             foreground: Color::White,
-            muted: Color::DarkGray,
+            muted: Color::Gray,
             focus: Color::Yellow,
             selection: Color::Yellow,
             selection_fg: Color::Black,
@@ -76,6 +76,73 @@ impl Theme {
 
     pub fn mono(&self) -> bool {
         self.capability == Capability::Mono
+    }
+
+    /// Normal text style with an explicit foreground, never relying on the
+    /// terminal default (which may be dark on a black background).
+    pub fn text(&self) -> Style {
+        Style::default().fg(self.foreground)
+    }
+
+    /// Secondary text style with readable contrast on dark backgrounds.
+    pub fn dim(&self) -> Style {
+        Style::default().fg(self.muted)
+    }
+
+    /// Accent text style.
+    pub fn accent(&self) -> Style {
+        Style::default().fg(self.primary)
+    }
+
+    /// Selected row/line: pointer is drawn separately by callers.
+    pub fn selected(&self) -> Style {
+        if self.mono() {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::default()
+                .fg(self.selection_fg)
+                .bg(self.selection)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+
+    /// Colored badge/background style whose foreground stays readable.
+    pub fn badge(&self, background: Color) -> Style {
+        let background = self.cap_color(background);
+        if self.mono() || background == Color::Reset {
+            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::default()
+                .fg(self.contrast_on(background))
+                .bg(background)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+
+    /// Picks black or white foreground for a background color.
+    pub fn contrast_on(&self, background: Color) -> Color {
+        let luminance = match background {
+            Color::Black | Color::DarkGray | Color::Blue | Color::Magenta | Color::Red => 0.0,
+            Color::Green | Color::Cyan => 160.0,
+            Color::Yellow
+            | Color::Gray
+            | Color::LightRed
+            | Color::LightGreen
+            | Color::LightYellow
+            | Color::LightBlue
+            | Color::LightMagenta
+            | Color::LightCyan => 210.0,
+            Color::White => 255.0,
+            Color::Rgb(r, g, b) => {
+                0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)
+            }
+            _ => return self.foreground,
+        };
+        if luminance >= 140.0 {
+            Color::Black
+        } else {
+            Color::White
+        }
     }
 
     /// Maps a configured color name/hex value into the terminal's capability.
