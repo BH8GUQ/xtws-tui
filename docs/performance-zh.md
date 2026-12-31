@@ -90,6 +90,22 @@ PROBE_TRIALS=10 PROBE_RUNTIME=30 PROBE_FT4_RUNTIME=15 \
 - 原始日志：[`performance-raw-balanced.txt`](performance-raw-balanced.txt)、[`performance-raw-speed.txt`](performance-raw-speed.txt)。
 - 说明：“比以前好 100 倍”作为整体指标并不现实（FT8 LDPC 解码至少需要完成同步、候选评分和译码）；本次通过档位让挤时延达到 10.3× 提升，并把整体默认路径（含性能门禁、测试链和文档）补齐。
 
+## 2.2 界面渲染与发布二进制优化
+
+TUI 渲染微基准（`cargo test --release ui_render_cost_probe -- --ignored --nocapture`，200 帧平均）：
+
+| 页面 | 80×24 | 160×50 |
+|---|---:|---:|
+| Dashboard | 0.069 ms/帧 | 0.150 ms/帧 |
+| Settings | 0.048 ms/帧 | 0.134 ms/帧 |
+| Logs（优化前） | 82.301 ms/帧 | — |
+| Logs（缓存 LoTW 状态后） | 0.049 ms/帧 | 0.161 ms/帧 |
+
+- Logs 页面原本每帧都调用 `lotw::status()`，内部会启动 `tqsl -v` 子进程；在 10 FPS 刷新下光是渲染就占约 82% 单核。现在按 LoTW 配置缓存状态，只有配置变化才重新检查，渲染降到 0.049 ms/帧（80×24），约 **1680 倍** 改善。
+- 发布配置只保留 `strip = "symbols"`：二进制从 6,508,320 字节缩小到 5,082,368 字节（-21.9%），构建时间保持约 4 秒。
+- 尝试过 `lto = "thin"` + `codegen-units = 1`：二进制 4,648,168 字节，但解码耗时没有改善（FT8 单信号 102.05 ms、5 信号 429.33 ms、FT4 18.35 ms），构建时间从约 4 秒增至 49 秒，因此没有采用。
+- 原始输出见 [`performance-ui.txt`](performance-ui.txt)。
+
 ## 3. 解码灵敏度
 
 ### 3.1 FT8（每个 SNR 点 10 次）

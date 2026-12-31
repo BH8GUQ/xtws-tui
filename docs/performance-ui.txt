@@ -1,0 +1,16 @@
+   Compiling xtws-tui v0.3.0 (/home/bh8guq/xtws-tui)
+    Finished `release` profile [optimized] target(s) in 3.87s
+     Running unittests src/main.rs (target/release/deps/xtws_tui-5bcbd1543e06a157)
+
+running 1 test
+UI_PROBE screen=dashboard size=80x24 mean_ms=0.069
+UI_PROBE screen=dashboard size=160x50 mean_ms=0.150
+UI_PROBE screen=settings size=80x24 mean_ms=0.048
+UI_PROBE screen=settings size=160x50 mean_ms=0.134
+UI_PROBE screen=logs size=80x24 mean_ms=0.049
+UI_PROBE screen=logs size=160x50 mean_ms=0.161
+test ui::tests::ui_render_cost_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.30s
+
+EXIT=0
