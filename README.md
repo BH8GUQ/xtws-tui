@@ -126,6 +126,14 @@ Runtime and safety limits:
 
 See [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
 
+## Terminal UI
+
+- `./xtws-tui` starts the TUI; `./xtws-tui --no-tui` (or piping stdout) prints one decoded line per message to stdout and diagnostics to stderr.
+- Minimum supported size is 60x24; below 80 columns the dashboard falls back to a single column, 80-99 shows a compact split, and 100+ shows the full RX/TX/QSO/Radio layout.
+- `NO_COLOR=1` disables color while keeping layout, bold and reverse-video selection. RGB colors are mapped to 16/256-color palettes when the terminal does not advertise truecolor.
+- Selection uses the `❯` pointer, the currently active TX slot is marked `← current`, switches show `enabled`/`disabled`, and empty lists show a short hint instead of a blank pane.
+- `q` is ignored while a text field is focused; Ctrl+C restores the terminal and exits.
+
 ## FAQ
 
 - **Header shows `RIG --`**: rigctld is not running, or `radio.network_host` / `radio.network_port` is wrong. Check `rigctld -t 4532`; the background worker reconnects automatically.

@@ -11,7 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const CATEGORIES: [&str; 12] = [
     "Station",
@@ -58,6 +58,7 @@ pub enum Field {
     SampleRate,
     TxOffsetHz,
     Amplitude,
+    TxPower,
     AutoOperator,
     AutoReplyCq,
     AutoReplyNewGrid,
@@ -125,6 +126,7 @@ impl SettingsState {
         }
     }
 
+    /// // 返回当前分类下可见的字段列表，动态包含规则条目。
     pub fn fields(&self) -> Vec<Field> {
         match self.category {
             0 => vec![Field::Callsign, Field::Grid, Field::IaruRegion],
@@ -146,7 +148,12 @@ impl SettingsState {
             ],
             3 => vec![Field::Protocol, Field::DialMhz],
             4 => vec![Field::LowFreqHz, Field::HighFreqHz],
-            5 => vec![Field::SampleRate, Field::TxOffsetHz, Field::Amplitude],
+            5 => vec![
+                Field::TxPower,
+                Field::SampleRate,
+                Field::TxOffsetHz,
+                Field::Amplitude,
+            ],
             6 => vec![
                 Field::AutoOperator,
                 Field::AutoCq,
@@ -242,26 +249,41 @@ impl SettingsState {
             self.editing = None;
         }
     }
+
+    /// Scrolls the currently focused pane by `delta` rows.
+    pub fn scroll(&mut self, delta: i64) {
+        match self.pane {
+            SettingsPane::Categories => self.change_category(delta),
+            SettingsPane::Fields => self.move_field(delta),
+        }
+    }
 }
 
+/// // 设置页按键处理：切块、选字段、编辑与即时保存。
 pub fn handle_key(
     state: &mut UiState,
     _terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     key: KeyEvent,
 ) {
     let settings = &mut state.settings;
+    let zh = settings.config.ui.is_chinese();
     if settings.editing.is_some() {
         match key.code {
             KeyCode::Esc => settings.editing = None,
             KeyCode::Enter => {
                 let text = settings.editing.take().unwrap_or_default();
                 if let Some(field) = settings.selected_field() {
-                    match set_text(&mut settings.config, field, &text) {
-                        Ok(()) => persist_settings(
-                            &settings.config,
-                            &settings.path,
-                            &mut state.status_message,
-                        ),
+                    let mut candidate = settings.config.clone();
+                    match set_text(&mut candidate, field, &text) {
+                        Ok(()) => {
+                            save_candidate(
+                                settings,
+                                &mut state.status_message,
+                                zh,
+                                field,
+                                candidate,
+                            );
+                        }
                         Err(message) => state.status_message = Some(message),
                     }
                 }
@@ -287,42 +309,37 @@ pub fn handle_key(
                 SettingsPane::Fields => SettingsPane::Categories,
             };
         }
-        KeyCode::Up => match settings.pane {
-            SettingsPane::Categories => settings.change_category(-1),
-            SettingsPane::Fields => settings.move_field(-1),
-        },
-        KeyCode::Down => match settings.pane {
-            SettingsPane::Categories => settings.change_category(1),
-            SettingsPane::Fields => settings.move_field(1),
-        },
+        KeyCode::Up => settings.scroll(-1),
+        KeyCode::Down => settings.scroll(1),
         KeyCode::Left if settings.pane == SettingsPane::Fields => {
-            if let Some(field) = settings.selected_field()
-                && adjust(&mut settings.config, field, -1)
-            {
-                persist_settings(&settings.config, &settings.path, &mut state.status_message);
+            if let Some(field) = settings.selected_field() {
+                let mut candidate = settings.config.clone();
+                if adjust(&mut candidate, field, -1) {
+                    save_candidate(settings, &mut state.status_message, zh, field, candidate);
+                }
             }
         }
         KeyCode::Right if settings.pane == SettingsPane::Fields => {
-            if let Some(field) = settings.selected_field()
-                && adjust(&mut settings.config, field, 1)
-            {
-                persist_settings(&settings.config, &settings.path, &mut state.status_message);
+            if let Some(field) = settings.selected_field() {
+                let mut candidate = settings.config.clone();
+                if adjust(&mut candidate, field, 1) {
+                    save_candidate(settings, &mut state.status_message, zh, field, candidate);
+                }
             }
         }
         KeyCode::Enter if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field() {
-                if is_bool(field) {
-                    if adjust(&mut settings.config, field, 1) {
-                        persist_settings(
-                            &settings.config,
-                            &settings.path,
-                            &mut state.status_message,
-                        );
+                if is_bool(field) || is_enum(field) {
+                    let mut candidate = settings.config.clone();
+                    if adjust(&mut candidate, field, 1) {
+                        save_candidate(settings, &mut state.status_message, zh, field, candidate);
                     }
-                } else if field == Field::LotwPassword {
-                    settings.editing = Some(settings.config.lotw.password.clone());
-                } else {
-                    settings.editing = Some(value(&settings.config, field));
+                } else if is_text_editable(field) {
+                    if field == Field::LotwPassword {
+                        settings.editing = Some(settings.config.lotw.password.clone());
+                    } else {
+                        settings.editing = Some(value(&settings.config, field));
+                    }
                 }
             }
         }
@@ -334,12 +351,84 @@ pub fn handle_key(
     }
 }
 
-fn persist_settings(config: &Config, path: &Path, status: &mut Option<String>) {
-    let file = ConfigFile::new(path);
-    match config.validate().and_then(|_| file.save(config)) {
-        Ok(()) => *status = Some("saved to config.toml".into()),
-        Err(error) => *status = Some(format!("save failed: {error}")),
+/// Validates and persists a candidate config; on failure the live config is untouched.
+fn save_candidate(
+    settings: &mut SettingsState,
+    status: &mut Option<String>,
+    zh: bool,
+    field: Field,
+    candidate: Config,
+) -> bool {
+    if let Err(error) = validate_candidate(&candidate) {
+        *status = Some(format!("{}: {error}", t(zh, "not saved", "未保存")));
+        return false;
     }
+    let file = ConfigFile::new(&settings.path);
+    match file.save(&candidate) {
+        Ok(()) => {
+            settings.config = candidate;
+            let message = if needs_restart(field) {
+                t(
+                    zh,
+                    "saved to config.toml (restart required)",
+                    "已保存到 config.toml（需重启生效）",
+                )
+            } else {
+                t(zh, "saved to config.toml", "已保存到 config.toml")
+            };
+            *status = Some(message.to_string());
+            true
+        }
+        Err(error) => {
+            *status = Some(format!("{}: {error}", t(zh, "save failed", "保存失败")));
+            false
+        }
+    }
+}
+
+fn validate_candidate(config: &Config) -> Result<(), String> {
+    config.validate().map_err(|error| error.to_string())?;
+    if !(52..=80).contains(&config.ui.left_percent) {
+        return Err("ui.left_percent must be in 52..80".into());
+    }
+    Ok(())
+}
+
+fn is_enum(field: Field) -> bool {
+    matches!(
+        field,
+        Field::Rig
+            | Field::PttMethod
+            | Field::RadioMode
+            | Field::SplitOperation
+            | Field::Backend
+            | Field::Protocol
+            | Field::Language
+            | Field::CqSlot
+    )
+}
+
+fn is_text_editable(field: Field) -> bool {
+    !is_bool(field) && !is_enum(field)
+}
+
+fn needs_restart(field: Field) -> bool {
+    matches!(
+        field,
+        Field::Rig
+            | Field::Host
+            | Field::Port
+            | Field::Backend
+            | Field::SoundcardInput
+            | Field::SoundcardOutput
+            | Field::Protocol
+            | Field::DialMhz
+            | Field::WorkedCallsPath
+            | Field::WorkedGridsPath
+            | Field::RunLogDir
+            | Field::AdifLogDir
+            | Field::LotwTqslPath
+    )
 }
 
 fn is_bool(field: Field) -> bool {
@@ -366,9 +455,22 @@ fn is_bool(field: Field) -> bool {
 }
 
 fn display_width(text: &str) -> usize {
-    text.chars()
-        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
-        .sum()
+    text.chars().map(char_width).sum()
+}
+
+/// Approximate terminal cell width for a single Unicode scalar.
+pub fn char_width(character: char) -> usize {
+    let code = character as u32;
+    let wide = (0x1100..=0x115F).contains(&code)
+        || (0x2E80..=0xA4CF).contains(&code)
+        || (0xAC00..=0xD7A3).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0xFE30..=0xFE4F).contains(&code)
+        || (0xFF00..=0xFF60).contains(&code)
+        || (0xFFE0..=0xFFE6).contains(&code)
+        || (0x1F300..=0x1FAFF).contains(&code)
+        || (0x20000..=0x3FFFD).contains(&code);
+    if wide { 2 } else { 1 }
 }
 
 pub fn category_label(index: usize, zh: bool) -> &'static str {
@@ -412,6 +514,7 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::SampleRate => t(zh, "TX sample rate", "发射采样率").into(),
         Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
         Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
+        Field::TxPower => t(zh, "Default power %", "默认功率 %").into(),
         Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
         Field::AutoCq => t(zh, "Auto CQ", "自动 CQ").into(),
         Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
@@ -479,6 +582,39 @@ pub fn label(field: Field, zh: bool) -> String {
     }
 }
 
+/// Label including rule ids for the auto-reply rule fields.
+pub fn label_with_config(config: &Config, field: Field, zh: bool) -> String {
+    match field {
+        Field::RuleEnabled(index) => {
+            let id = config
+                .auto_reply
+                .rules
+                .get(index)
+                .map(|rule| rule.id.as_str())
+                .unwrap_or("");
+            format!(
+                "{}[{index}:{id}] {}",
+                t(zh, "rule", "规则"),
+                t(zh, "enabled", "启用")
+            )
+        }
+        Field::RuleWeight(index) => {
+            let id = config
+                .auto_reply
+                .rules
+                .get(index)
+                .map(|rule| rule.id.as_str())
+                .unwrap_or("");
+            format!(
+                "{}[{index}:{id}] {}",
+                t(zh, "rule", "规则"),
+                t(zh, "weight", "权重")
+            )
+        }
+        _ => label(field, zh),
+    }
+}
+
 pub fn value(config: &Config, field: Field) -> String {
     match field {
         Field::Callsign => config.station.callsign.clone(),
@@ -503,6 +639,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::SampleRate => config.tx.sample_rate.to_string(),
         Field::TxOffsetHz => format!("{:.0}", config.tx.tx_offset_hz),
         Field::Amplitude => config.tx.amplitude.to_string(),
+        Field::TxPower => config.tx.power_percent.to_string(),
         Field::AutoOperator => config.behavior.auto_operator.to_string(),
         Field::AutoCq => config.behavior.auto_cq.to_string(),
         Field::AutoReplyCq => config.behavior.auto_reply_cq.to_string(),
@@ -550,23 +687,109 @@ pub fn value(config: &Config, field: Field) -> String {
     }
 }
 
-fn cycle(current: &str, options: &[&str]) -> String {
+fn cycle_color(current: &str, options: &[&str], direction: i64) -> String {
+    let current = current.trim();
     let position = options
         .iter()
-        .position(|option| *option == current)
-        .unwrap_or(0);
-    options[(position + 1) % options.len()].to_string()
+        .position(|option| option.eq_ignore_ascii_case(current));
+    let next = match position {
+        Some(index) => (index as i64 + direction).rem_euclid(options.len() as i64) as usize,
+        None if direction >= 0 => 0,
+        None => options.len() - 1,
+    };
+    options[next].to_string()
 }
 
+fn is_color_field(field: Field) -> bool {
+    matches!(
+        field,
+        Field::ColorNewCall
+            | Field::ColorNewGrid
+            | Field::ColorNewDxcc
+            | Field::ColorWorking
+            | Field::ColorWorked
+    )
+}
+
+fn contrast_color(color: Color) -> Color {
+    let luminance = match color {
+        Color::Rgb(r, g, b) => 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32,
+        Color::Black | Color::DarkGray | Color::Blue | Color::Magenta => 0.0,
+        Color::Red => 110.0,
+        _ => 220.0,
+    };
+    if luminance < 120.0 {
+        Color::White
+    } else {
+        Color::Black
+    }
+}
+
+fn cycle(current: &str, options: &[&str]) -> String {
+    let current = current.trim();
+    match options
+        .iter()
+        .position(|option| option.eq_ignore_ascii_case(current))
+    {
+        Some(position) => options[(position + 1) % options.len()].to_string(),
+        None => options[0].to_string(),
+    }
+}
+
+/// // 用左右键调整数值、循环枚举或切换布尔字段。
 fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
+    const COLOR_CHOICES: [&str; 17] = [
+        "green",
+        "cyan",
+        "yellow",
+        "red",
+        "magenta",
+        "blue",
+        "orange",
+        "purple",
+        "gray",
+        "darkgray",
+        "lightred",
+        "lightgreen",
+        "lightyellow",
+        "lightblue",
+        "lightmagenta",
+        "lightcyan",
+        "white",
+    ];
     match field {
+        Field::ColorNewCall => {
+            config.ui.color_new_call =
+                cycle_color(&config.ui.color_new_call, &COLOR_CHOICES, direction)
+        }
+        Field::ColorNewGrid => {
+            config.ui.color_new_grid =
+                cycle_color(&config.ui.color_new_grid, &COLOR_CHOICES, direction)
+        }
+        Field::ColorNewDxcc => {
+            config.ui.color_new_dxcc =
+                cycle_color(&config.ui.color_new_dxcc, &COLOR_CHOICES, direction)
+        }
+        Field::ColorWorking => {
+            config.ui.color_working =
+                cycle_color(&config.ui.color_working, &COLOR_CHOICES, direction)
+        }
+        Field::ColorWorked => {
+            config.ui.color_worked = cycle_color(&config.ui.color_worked, &COLOR_CHOICES, direction)
+        }
+
         Field::IaruRegion => {
             config.station.iaru_region =
                 ((config.station.iaru_region as i64 - 1 + direction).rem_euclid(3) + 1) as u8;
         }
-        Field::Rig => config.radio.rig = cycle(&config.radio.rig, &["NET rigctl", "Hamlib"]),
+        Field::Rig => {
+            config.radio.rig = cycle(
+                &config.radio.rig,
+                &["Hamlib NET rigctl", "Hamlib", "NET rigctl"],
+            )
+        }
         Field::PttMethod => {
-            config.radio.ptt_method = cycle(&config.radio.ptt_method, &["CAT", "VOX", "DTR", "RTS"])
+            config.radio.ptt_method = cycle(&config.radio.ptt_method, &["CAT", "VOX"])
         }
         Field::RadioMode => {
             config.radio.mode = cycle(&config.radio.mode, &["Data/Pkt", "USB", "LSB", "None"])
@@ -574,16 +797,18 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::SplitOperation => {
             config.radio.split_operation = cycle(
                 &config.radio.split_operation,
-                &["none", "Rig", "Fake It", "Old"],
+                &["None", "Rig", "Fake It", "Old"],
             )
         }
-        Field::Backend => config.audio.backend = cycle(&config.audio.backend, &["pulse", "alsa"]),
+        Field::Backend => {
+            config.audio.backend = cycle(&config.audio.backend, &["auto", "pulse", "alsa"])
+        }
         Field::Protocol => {
             config.frequency.protocol = cycle(&config.frequency.protocol, &["FT8", "FT4"])
         }
         Field::DialMhz => {
             config.frequency.dial_mhz =
-                (config.frequency.dial_mhz + direction as f64 * 0.001).max(0.0)
+                (config.frequency.dial_mhz + direction as f64 * 0.001).max(0.001)
         }
         Field::LowFreqHz => {
             config.decode.low_freq_hz =
@@ -598,11 +823,15 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
                 (config.tx.sample_rate as i64 + direction * 1000).max(8000) as u32
         }
         Field::TxOffsetHz => {
-            config.tx.tx_offset_hz = (config.tx.tx_offset_hz + direction as f32 * 10.0).max(0.0)
+            config.tx.tx_offset_hz = (config.tx.tx_offset_hz + direction as f32 * 10.0).max(10.0)
         }
         Field::Amplitude => {
             config.tx.amplitude =
                 (config.tx.amplitude as i64 + direction * 500).clamp(100, 30000) as i16
+        }
+        Field::TxPower => {
+            config.tx.power_percent =
+                (i64::from(config.tx.power_percent) + direction * 5).clamp(0, 100) as u8
         }
         Field::PollIntervalMs => {
             config.radio.poll_interval_ms =
@@ -622,7 +851,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::MaxRetries => {
             config.behavior.max_retries =
-                (config.behavior.max_retries as i64 + direction).max(0) as u32
+                (config.behavior.max_retries as i64 + direction).max(1) as u32
         }
         Field::IdleBeforeCq => {
             config.behavior.idle_slots_before_cq =
@@ -630,7 +859,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::AutoCqAttempts => {
             config.behavior.auto_cq_attempts =
-                (config.behavior.auto_cq_attempts as i64 + direction).max(0) as u32
+                (config.behavior.auto_cq_attempts as i64 + direction).max(1) as u32
         }
         Field::MinScore => config.auto_reply.min_score += direction as f32,
         Field::RuleEnabled(index) => {
@@ -674,7 +903,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::LeftPercent => {
             config.ui.left_percent =
-                (config.ui.left_percent as i64 + direction * 5).clamp(30, 75) as u16
+                (config.ui.left_percent as i64 + direction * 5).clamp(52, 80) as u16
         }
         Field::Duplex => config.radio.duplex = !config.radio.duplex,
         Field::AutoOperator => config.behavior.auto_operator = !config.behavior.auto_operator,
@@ -700,6 +929,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
     true
 }
 
+/// // 解析文本输入并写入对应配置字段，非法输入返回错误。
 pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), String> {
     let trimmed = text.trim();
     let parse_u32 = |value: &str| {
@@ -707,10 +937,23 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             .parse::<u32>()
             .map_err(|_| format!("invalid number: {value}"))
     };
-    let parse_f32 = |value: &str| {
-        value
+    let parse_f32 = |value: &str| -> Result<f32, String> {
+        let parsed = value
             .parse::<f32>()
-            .map_err(|_| format!("invalid number: {value}"))
+            .map_err(|_| format!("invalid number: {value}"))?;
+        if !parsed.is_finite() {
+            return Err(format!("invalid number: {value}"));
+        }
+        Ok(parsed)
+    };
+    let parse_f64 = |value: &str| -> Result<f64, String> {
+        let parsed = value
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number: {value}"))?;
+        if !parsed.is_finite() {
+            return Err(format!("invalid number: {value}"));
+        }
+        Ok(parsed)
     };
     match field {
         Field::Language => {
@@ -754,9 +997,7 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
                 trimmed.parse().map_err(|_| "invalid number".to_string())?
         }
         Field::DialMhz => {
-            config.frequency.dial_mhz = trimmed
-                .parse()
-                .map_err(|_| "invalid frequency".to_string())?
+            config.frequency.dial_mhz = parse_f64(trimmed)?;
         }
         Field::LowFreqHz => config.decode.low_freq_hz = parse_f32(trimmed)?,
         Field::HighFreqHz => config.decode.high_freq_hz = parse_f32(trimmed)?,
@@ -768,6 +1009,11 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             config.tx.amplitude = trimmed
                 .parse()
                 .map_err(|_| "invalid amplitude".to_string())?
+        }
+        Field::TxPower => {
+            config.tx.power_percent = trimmed
+                .parse()
+                .map_err(|_| "invalid power percent".to_string())?;
         }
         Field::CqSlot => {
             config.behavior.cq_slot = trimmed.parse().map_err(|_| "invalid slot".to_string())?
@@ -804,7 +1050,13 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
         Field::AdifKeepDays => config.logging.adif_keep_days = parse_u32(trimmed)?,
         Field::RefreshMs => config.ui.refresh_ms = parse_u32(trimmed)?,
         Field::LeftPercent => {
-            config.ui.left_percent = trimmed.parse().map_err(|_| "invalid percent".to_string())?
+            let percent = trimmed
+                .parse::<u16>()
+                .map_err(|_| "invalid percent".to_string())?;
+            if !(52..=80).contains(&percent) {
+                return Err("percent must be in 30..75".into());
+            }
+            config.ui.left_percent = percent;
         }
         _ => return Err("use arrow keys to change this field".into()),
     }
@@ -851,13 +1103,18 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .take(inner.height as usize)
         .map(|(index, _)| {
             let name = category_label(index, zh);
+            let theme = super::theme::global();
             if index == state.settings.category {
                 Line::from(Span::styled(
-                    format!(" > {name}"),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    format!(" ❯ {name}"),
+                    if theme.mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(theme.selection_fg)
+                            .bg(theme.primary)
+                            .add_modifier(Modifier::BOLD)
+                    },
                 ))
             } else {
                 Line::from(format!("   {name}"))
@@ -891,19 +1148,87 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .map(|(index, field)| {
             let selected = index == state.settings.field;
             let shown = match (&state.settings.editing, selected) {
-                (Some(buffer), true) => format!("{}_", buffer),
+                (Some(buffer), true) => {
+                    if *field == Field::LotwPassword {
+                        format!("{}_", "*".repeat(buffer.chars().count()))
+                    } else {
+                        format!("{buffer}_")
+                    }
+                }
                 _ => value(&state.settings.config, *field),
             };
-            let label_text = label(*field, zh);
+            let label_text = label_with_config(&state.settings.config, *field, zh);
             let pad = 24usize.saturating_sub(display_width(&label_text));
-            let text = format!(" {label_text}{} {}", " ".repeat(pad), shown);
-            if selected {
-                Line::from(Span::styled(
-                    text,
-                    Style::default().fg(Color::Black).bg(Color::Yellow),
-                ))
+            let pointer = if selected { "❯" } else { " " };
+            let prefix = format!("{pointer} {label_text}{} ", " ".repeat(pad));
+            let theme = super::theme::global();
+            if is_bool(*field) {
+                let enabled = shown == "true";
+                let status = if enabled {
+                    t(zh, "enabled", "已启用")
+                } else {
+                    t(zh, "disabled", "已禁用")
+                };
+                let status_style =
+                    Style::default().fg(if enabled { theme.success } else { theme.muted });
+                let label_style = if selected {
+                    Style::default()
+                        .fg(theme.selection_fg)
+                        .bg(theme.selection)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                return Line::from(vec![
+                    Span::styled(prefix, label_style),
+                    Span::styled(status, status_style),
+                ]);
+            }
+            if is_color_field(*field) {
+                let preview = theme.cap_color(super::dashboard::parse_color(&shown));
+                let swatch = format!(" {shown:<12} ");
+                let mut spans = vec![Span::styled(
+                    prefix,
+                    if selected {
+                        if theme.mono() {
+                            Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                        } else {
+                            Style::default()
+                                .fg(theme.selection_fg)
+                                .bg(theme.selection)
+                                .add_modifier(Modifier::BOLD)
+                        }
+                    } else {
+                        Style::default()
+                    },
+                )];
+                spans.push(Span::styled(
+                    swatch,
+                    Style::default()
+                        .fg(contrast_color(preview))
+                        .bg(preview)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    "  ←→ cycle",
+                    Style::default().fg(Color::DarkGray),
+                ));
+                Line::from(spans)
             } else {
-                Line::from(text)
+                let text = format!("{prefix}{shown}");
+                if selected {
+                    let style = if super::theme::global().mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(super::theme::global().selection_fg)
+                            .bg(super::theme::global().selection)
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    Line::from(Span::styled(text, style))
+                } else {
+                    Line::from(text)
+                }
             }
         })
         .collect();
@@ -954,6 +1279,22 @@ mod tests {
     }
 
     #[test]
+    fn color_fields_cycle_and_preserve_valid_colors() {
+        let mut config = Config::default();
+        config.station.callsign = "BH8GUQ".into();
+        config.station.grid = "OM89".into();
+        let before = config.ui.color_new_grid.clone();
+        assert!(adjust(&mut config, Field::ColorNewGrid, 1));
+        assert_ne!(config.ui.color_new_grid, before);
+        assert!(adjust(&mut config, Field::ColorNewGrid, -1));
+        assert_eq!(config.ui.color_new_grid, before);
+        for _ in 0..20 {
+            assert!(adjust(&mut config, Field::ColorNewDxcc, 1));
+            assert!(config.validate().is_ok());
+        }
+    }
+
+    #[test]
     fn set_text_rejects_garbage_and_accepts_valid() {
         let mut config = Config::default();
         assert!(set_text(&mut config, Field::Port, "notaport").is_err());
@@ -979,5 +1320,132 @@ mod tests {
             value(&config, Field::RuleWeight(0)),
             format!("{:.1}", config.auto_reply.rules[0].weight)
         );
+        let label_text = label_with_config(&config, Field::RuleWeight(0), false);
+        assert!(label_text.contains(&config.auto_reply.rules[0].id));
+        let enabled_label = label_with_config(&config, Field::RuleEnabled(1), false);
+        assert!(enabled_label.contains(&config.auto_reply.rules[1].id));
+    }
+
+    #[test]
+    fn enum_cycles_are_case_insensitive_and_use_config_values() {
+        let mut config = Config::default();
+        config.radio.ptt_method = "cat".into();
+        assert!(adjust(&mut config, Field::PttMethod, 1));
+        assert_eq!(config.radio.ptt_method, "VOX");
+        assert!(adjust(&mut config, Field::PttMethod, 1));
+        assert_eq!(config.radio.ptt_method, "CAT");
+
+        config.audio.backend = "Auto".into();
+        assert!(adjust(&mut config, Field::Backend, 1));
+        assert_eq!(config.audio.backend, "pulse");
+        assert!(adjust(&mut config, Field::Backend, 1));
+        assert_eq!(config.audio.backend, "alsa");
+        assert!(adjust(&mut config, Field::Backend, 1));
+        assert_eq!(config.audio.backend, "auto");
+
+        config.radio.rig = "hamlib".into();
+        assert!(adjust(&mut config, Field::Rig, 1));
+        assert_eq!(config.radio.rig, "NET rigctl");
+        assert!(adjust(&mut config, Field::Rig, 1));
+        assert_eq!(config.radio.rig, "Hamlib NET rigctl");
+
+        config.radio.split_operation = "none".into();
+        assert!(adjust(&mut config, Field::SplitOperation, 1));
+        assert_eq!(config.radio.split_operation, "Rig");
+        assert!(adjust(&mut config, Field::SplitOperation, 1));
+        assert_eq!(config.radio.split_operation, "Fake It");
+        assert!(adjust(&mut config, Field::SplitOperation, 1));
+        assert_eq!(config.radio.split_operation, "Old");
+        assert!(adjust(&mut config, Field::SplitOperation, 1));
+        assert_eq!(config.radio.split_operation, "None");
+    }
+
+    #[test]
+    fn float_inputs_reject_nan_and_infinity() {
+        let mut config = Config::default();
+        assert!(set_text(&mut config, Field::TxOffsetHz, "NaN").is_err());
+        assert!(set_text(&mut config, Field::TxOffsetHz, "inf").is_err());
+        assert!(set_text(&mut config, Field::MinScore, "NaN").is_err());
+        assert!(set_text(&mut config, Field::RuleWeight(0), "inf").is_err());
+        assert!(set_text(&mut config, Field::DialMhz, "NaN").is_err());
+        assert!(set_text(&mut config, Field::DialMhz, "inf").is_err());
+        assert!(set_text(&mut config, Field::TxOffsetHz, "1400").is_ok());
+    }
+
+    #[test]
+    fn left_percent_is_bounded_to_fifty_two_eighty() {
+        let mut config = Config::default();
+        for _ in 0..50 {
+            adjust(&mut config, Field::LeftPercent, -1);
+        }
+        assert_eq!(config.ui.left_percent, 52);
+        for _ in 0..50 {
+            adjust(&mut config, Field::LeftPercent, 1);
+        }
+        assert_eq!(config.ui.left_percent, 80);
+        assert!(set_text(&mut config, Field::LeftPercent, "51").is_err());
+        assert!(set_text(&mut config, Field::LeftPercent, "81").is_err());
+        assert!(set_text(&mut config, Field::LeftPercent, "66").is_ok());
+    }
+
+    #[test]
+    fn numeric_adjust_floor_matches_validation() {
+        let mut config = Config::default();
+        config.behavior.max_retries = 1;
+        config.behavior.auto_cq_attempts = 1;
+        config.frequency.dial_mhz = 0.001;
+        config.tx.tx_offset_hz = 10.0;
+        assert!(adjust(&mut config, Field::MaxRetries, -1));
+        assert_eq!(config.behavior.max_retries, 1);
+        assert!(adjust(&mut config, Field::AutoCqAttempts, -1));
+        assert_eq!(config.behavior.auto_cq_attempts, 1);
+        assert!(adjust(&mut config, Field::DialMhz, -1));
+        assert!(config.frequency.dial_mhz > 0.0);
+        assert!(adjust(&mut config, Field::TxOffsetHz, -1));
+        assert!(config.tx.tx_offset_hz > 0.0);
+    }
+
+    #[test]
+    fn enum_fields_do_not_enter_text_edit() {
+        assert!(is_enum(Field::PttMethod));
+        assert!(is_enum(Field::Backend));
+        assert!(is_enum(Field::Rig));
+        assert!(is_enum(Field::SplitOperation));
+        assert!(!is_text_editable(Field::PttMethod));
+        assert!(!is_text_editable(Field::Backend));
+        assert!(!is_text_editable(Field::Language));
+        assert!(is_text_editable(Field::Callsign));
+        assert!(is_text_editable(Field::LotwPassword));
+    }
+
+    #[test]
+    fn failed_candidate_does_not_pollute_memory_or_file() {
+        let mut config = Config::default();
+        config.station.callsign = "BH8GUQ".into();
+        config.station.grid = "OM89".into();
+        let path =
+            std::env::temp_dir().join(format!("xtws-settings-test-{}.toml", std::process::id()));
+        let mut settings = SettingsState::new(config.clone(), path.clone());
+        let mut status = None;
+        let mut candidate = config.clone();
+        candidate.ui.left_percent = 30;
+        let ok = save_candidate(
+            &mut settings,
+            &mut status,
+            false,
+            Field::LeftPercent,
+            candidate,
+        );
+        assert!(!ok);
+        assert_eq!(settings.config.ui.left_percent, config.ui.left_percent);
+        assert!(!path.exists());
+
+        let mut candidate = config.clone();
+        candidate.radio.rig = "Hamlib".into();
+        let ok = save_candidate(&mut settings, &mut status, true, Field::Rig, candidate);
+        assert!(ok);
+        assert_eq!(settings.config.radio.rig, "Hamlib");
+        assert!(status.as_deref().unwrap_or("").contains("重启"));
+        let _ = std::fs::remove_file(&path);
     }
 }

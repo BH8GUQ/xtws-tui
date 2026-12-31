@@ -7,16 +7,25 @@
 
 use crate::auto_reply::{DecodeCandidate, WorkedContext, grid_distance_km};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(800);
 
-const WRAPPER_LUA: &str = r#"
+const WRAPPER_LUA: &str = r##"
+local function stderr_print(...)
+    local parts = {}
+    for i = 1, select("#", ...) do
+        parts[i] = tostring(select(i, ...))
+    end
+    io.stderr:write(table.concat(parts, "\t") .. "\n")
+end
+print = stderr_print
+
 local script_path = arg[1]
 local chunk, load_err = loadfile(script_path)
 if not chunk then
@@ -79,12 +88,12 @@ for line in io.lines() do
     if fields[8] ~= "" then context.dxcc = fields[8] end
     local value, err = call_score(candidate, context)
     if value then
-        io.write(string.format("%.6f\n", value))
+        io.write(string.format("OK %.6f\n", value))
     else
         io.write("ERR " .. tostring(err):gsub("\n", " ") .. "\n")
     end
 end
-"#;
+"##;
 
 pub struct ScriptContext<'a> {
     pub my_call: &'a str,
@@ -103,18 +112,12 @@ impl LuaScorer {
         if !std::path::Path::new(path).is_file() {
             return Err(format!("script file not found: {path}"));
         }
-        let wrapper_path =
-            std::env::temp_dir().join(format!("xtws_lua_wrapper_{}.lua", std::process::id()));
+        let wrapper_path = unique_wrapper_path();
         fs::write(&wrapper_path, WRAPPER_LUA)
             .map_err(|error| format!("write lua wrapper: {error}"))?;
-        let status = Command::new("lua")
-            .arg("-v")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|error| format!("lua not found in PATH: {error}"))?;
-        if !status.success() {
-            return Err("lua interpreter failed to start".into());
+        if let Err(error) = check_lua() {
+            let _ = fs::remove_file(&wrapper_path);
+            return Err(error);
         }
         Ok(Self {
             script_path: path.to_string(),
@@ -155,21 +158,23 @@ impl LuaScorer {
             let distance = grid_distance_km(ctx.my_grid, &candidate.grid)
                 .map(|km| format!("{km:.1}"))
                 .unwrap_or_default();
-            let dxcc = crate::dxcc::entity_for_call(&candidate.call).unwrap_or_default();
-            let is_new_dxcc = crate::dxcc::entity_for_call(&candidate.call)
-                .map(|entity| !worked.dxcc.contains(&entity))
+            let entity = crate::dxcc::entity_for_call(&candidate.call);
+            let is_new_dxcc = entity
+                .as_ref()
+                .map(|name| !worked.dxcc.contains(name))
                 .unwrap_or(false);
+            let dxcc = entity.unwrap_or_default();
             let flag = |value: bool| if value { "1" } else { "0" };
             lines.push_str(&format!(
                 "{}|{}|{:.1}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
-                candidate.call,
-                candidate.grid,
+                sanitize_field(&candidate.call),
+                sanitize_field(&candidate.grid),
                 candidate.snr_db,
-                ctx.my_call,
-                ctx.my_grid,
-                ctx.protocol,
+                sanitize_field(ctx.my_call),
+                sanitize_field(ctx.my_grid),
+                sanitize_field(ctx.protocol),
                 distance,
-                dxcc,
+                sanitize_field(&dxcc),
                 flag(!worked.calls.contains(&candidate.call)),
                 flag(!candidate.grid.is_empty() && !worked.grids.contains(&candidate.grid)),
                 flag(is_new_dxcc),
@@ -191,34 +196,89 @@ impl LuaScorer {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input.as_bytes());
         }
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let output = child.wait_with_output();
-            let _ = sender.send(output);
-        });
-        match receiver.recv_timeout(SCRIPT_TIMEOUT) {
-            Ok(Ok(output)) => {
-                if !output.status.success() {
-                    return Err(format!(
-                        "lua failed: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let out_handle = thread::spawn(move || read_stream(stdout));
+        let err_handle = thread::spawn(move || read_stream(stderr));
+        let deadline = Instant::now() + SCRIPT_TIMEOUT;
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        timed_out = true;
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
                 }
-                Ok(String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect())
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("wait lua: {error}"));
+                }
             }
-            Ok(Err(error)) => Err(format!("lua output: {error}")),
-            Err(_) => {
-                // Reap the runaway child so a bad script cannot pile up processes.
-                let _ = Command::new("pkill")
-                    .args(["-9", "-f", &self.wrapper_path.display().to_string()])
-                    .status();
-                Err("lua script timed out".into())
-            }
+        };
+        let stdout = out_handle.join().unwrap_or_default();
+        let stderr = err_handle.join().unwrap_or_default();
+        if timed_out {
+            return Err("lua script timed out".into());
         }
+        let status = status.expect("status exists unless timed out");
+        if !status.success() {
+            return Err(format!("lua failed: {}", stderr.trim()));
+        }
+        Ok(stdout.lines().map(str::to_string).collect())
     }
+}
+
+fn check_lua() -> Result<(), String> {
+    let status = Command::new("lua")
+        .arg("-v")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("lua not found in PATH: {error}"))?;
+    if !status.success() {
+        return Err("lua interpreter failed to start".into());
+    }
+    Ok(())
+}
+
+fn unique_wrapper_path() -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "xtws_lua_wrapper_{}_{}_{}.lua",
+        std::process::id(),
+        nanos,
+        seq
+    ))
+}
+
+fn sanitize_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '|' | '\n' | '\r' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+fn read_stream<R: Read>(stream: Option<R>) -> String {
+    let Some(mut stream) = stream else {
+        return String::new();
+    };
+    let mut text = String::new();
+    let _ = stream.read_to_string(&mut text);
+    text
 }
 
 /// Parses one output line from the Lua wrapper.
@@ -227,9 +287,17 @@ pub fn parse_line(line: &str) -> Result<f64, String> {
     if let Some(error) = trimmed.strip_prefix("ERR ") {
         return Err(error.to_string());
     }
-    trimmed
+    let Some(value) = trimmed.strip_prefix("OK ") else {
+        return Err(format!("invalid script output: {trimmed}"));
+    };
+    let parsed = value
+        .trim()
         .parse::<f64>()
-        .map_err(|_| format!("invalid script output: {trimmed}"))
+        .map_err(|_| format!("invalid script output: {trimmed}"))?;
+    if !parsed.is_finite() {
+        return Err(format!("non-finite script output: {trimmed}"));
+    }
+    Ok(parsed)
 }
 
 impl Drop for LuaScorer {
@@ -243,15 +311,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_numeric_and_error_lines() {
-        assert!((parse_line("12.5").unwrap() - 12.5).abs() < 0.001);
+    fn parses_prefixed_numeric_and_error_lines() {
+        assert!((parse_line("OK 12.5").unwrap() - 12.5).abs() < 0.001);
+        assert!((parse_line("OK -3.25\n").unwrap() + 3.25).abs() < 0.001);
         assert!(parse_line("ERR boom").is_err());
         assert!(parse_line("not-a-number").is_err());
+        assert!(parse_line("12.5").is_err());
+        assert!(parse_line("OK NaN").is_err());
+        assert!(parse_line("print noise OK 1").is_err());
     }
 
     #[test]
     fn missing_script_is_rejected() {
         assert!(LuaScorer::load("/nonexistent/path/auto_reply.lua").is_err());
+    }
+
+    #[test]
+    fn wrapper_prefixes_output_and_redirects_print() {
+        assert!(WRAPPER_LUA.contains("print = stderr_print"));
+        assert!(WRAPPER_LUA.contains("OK %.6f"));
+    }
+
+    #[test]
+    fn wrapper_paths_are_unique() {
+        assert_ne!(unique_wrapper_path(), unique_wrapper_path());
     }
 
     #[test]
@@ -284,5 +367,33 @@ mod tests {
         assert_eq!(fields[5], "FT8");
         assert_eq!(fields[6], "0.0");
         assert_eq!(fields[8], "1");
+    }
+
+    #[test]
+    fn input_sanitizes_separators_and_newlines() {
+        let scorer = LuaScorer {
+            script_path: "x.lua".into(),
+            wrapper_path: PathBuf::from("/tmp/x"),
+        };
+        let candidate = DecodeCandidate {
+            call: "JA|1".into(),
+            grid: "PM\n95".into(),
+            snr_db: 0.0,
+        };
+        let worked = WorkedContext::default();
+        let context = ScriptContext {
+            my_call: "BH|8",
+            my_grid: "OM\r89",
+            protocol: "FT\n8",
+        };
+        let input = scorer.build_input(&[candidate], &worked, &context);
+        assert_eq!(input.lines().count(), 1);
+        let fields: Vec<&str> = input.trim().split('|').collect();
+        assert_eq!(fields.len(), 12);
+        assert_eq!(fields[0], "JA 1");
+        assert_eq!(fields[1], "PM 95");
+        assert_eq!(fields[3], "BH 8");
+        assert_eq!(fields[4], "OM 89");
+        assert_eq!(fields[5], "FT 8");
     }
 }

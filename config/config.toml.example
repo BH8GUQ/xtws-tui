@@ -56,6 +56,8 @@ sample_rate = 12000
 tx_offset_hz = 1500.0
 # i16 peak amplitude.
 amplitude = 20000
+# Default output power percentage shown and used at start (0-100).
+power_percent = 66
 # Silence padding before the FT8/FT4 frame, seconds (must be < slot length).
 ft8_start_delay_seconds = 0.5
 ft4_start_delay_seconds = 0.5

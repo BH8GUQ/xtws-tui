@@ -126,6 +126,14 @@ end
 
 示例文件见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
 
+## 终端界面
+
+- `./xtws-tui` 启动 TUI；`./xtws-tui --no-tui`（或 stdout 不是终端时）把每条解码结果按行输出到 stdout，诊断信息输出到 stderr。
+- 最小支持 60x24；宽度小于 80 列时仪表盘退化为单栏，80–99 列为精简双栏，100 列以上显示完整的 RX/TX/QSO/Radio 布局。
+- `NO_COLOR=1` 禁用颜色但保留布局、加粗和反显选中；终端不支持真彩色时自动映射到 16/256 色。
+- 选中项使用 `❯` 指针，当前生效的 TX 槽标记 `← current`，开关显示 `enabled`/`disabled`，空列表显示简短提示而不是空白。
+- 文本输入聚焦时全局 `q` 不触发；Ctrl+C 会恢复终端并退出。
+
 ## 常见问题
 
 - **顶部显示 `RIG --`**：rigctld 没启动，或 `radio.network_host` / `radio.network_port` 不对。确认 `rigctld -t 4532` 在跑；配置改完后后台会自动重连。

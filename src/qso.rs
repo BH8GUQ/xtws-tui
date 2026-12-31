@@ -6,6 +6,9 @@
 use mfsk_core::msg::decoded::Decoded;
 use std::collections::{HashSet, VecDeque};
 
+const SNR_MIN: i32 = -50;
+const SNR_MAX: i32 = 50;
+
 /// A next-step instruction for the runtime loop.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -55,9 +58,7 @@ pub struct QsoStateMachine {
     my_grid: String,
     max_retries: u32,
     auto_cq_attempts: u32,
-    auto_reply_cq: bool,
-    auto_reply_new_grid: bool,
-    auto_reply_new_dxcc: bool,
+    auto_cq: bool,
     reply_b4: bool,
     idle_slots_before_cq: u32,
 
@@ -82,9 +83,10 @@ impl QsoStateMachine {
         my_grid: String,
         max_retries: u32,
         auto_cq_attempts: u32,
-        auto_reply_cq: bool,
-        auto_reply_new_grid: bool,
-        auto_reply_new_dxcc: bool,
+        auto_cq: bool,
+        _auto_reply_cq: bool,
+        _auto_reply_new_grid: bool,
+        _auto_reply_new_dxcc: bool,
         reply_b4: bool,
         idle_slots_before_cq: u32,
         worked: HashSet<String>,
@@ -96,9 +98,7 @@ impl QsoStateMachine {
             my_grid,
             max_retries,
             auto_cq_attempts,
-            auto_reply_cq,
-            auto_reply_new_grid,
-            auto_reply_new_dxcc,
+            auto_cq,
             reply_b4,
             idle_slots_before_cq,
             state: QsoState::Idle,
@@ -145,14 +145,53 @@ impl QsoStateMachine {
         }
     }
 
+    /// Index of the currently active WSJT-X TX slot (0 = TX1 .. 5 = TX6 CQ).
+    pub fn active_tx_slot(&self) -> usize {
+        match self.state {
+            QsoState::Idle => 5,
+            QsoState::CqSent => 5,
+            QsoState::ReplySent => 0,
+            QsoState::ReportSent => 1,
+            QsoState::RReportSent => 2,
+            QsoState::Rr73Sent => 3,
+            QsoState::Send73 => 4,
+        }
+    }
+
+    pub fn target_call(&self) -> Option<&str> {
+        self.target.as_ref().map(|t| t.call.as_str())
+    }
+
+    pub fn target_grid(&self) -> Option<&str> {
+        self.target.as_ref().and_then(|t| t.grid.as_deref())
+    }
+
+    pub fn their_snr(&self) -> Option<i32> {
+        self.target.as_ref().and_then(|t| t.their_snr)
+    }
+
+    pub fn my_snr(&self) -> Option<i32> {
+        self.target.as_ref().and_then(|t| t.my_snr)
+    }
+
     /// Starts a manual QSO against the provided station on the given receive slot.
-    pub fn start_manual_qso(&mut self, call: String, rx_parity: bool, rx_slot: u64) {
-        if call == self.my_call {
+    pub fn start_manual_qso(
+        &mut self,
+        call: String,
+        grid: Option<String>,
+        rx_parity: bool,
+        rx_slot: u64,
+    ) {
+        let call = call.trim().to_ascii_uppercase();
+        if call.is_empty() || call == self.my_call.to_ascii_uppercase() {
             return;
         }
+        let grid = grid
+            .filter(|g| is_maidenhead_grid(g))
+            .map(|g| g.to_ascii_uppercase());
         self.target = Some(Target {
             call,
-            grid: None,
+            grid,
             their_snr: None,
             my_snr: None,
         });
@@ -164,14 +203,14 @@ impl QsoStateMachine {
     }
 
     /// Starts or resumes a manual CQ burst on the configured TX parity.
-    pub fn start_manual_cq(&mut self, tx_slot_parity: bool) {
+    pub fn start_manual_cq(&mut self, tx_slot_parity: bool, start_slot: u64) {
         self.state = QsoState::CqSent;
         self.target = None;
         self.tx_parity = Some(tx_slot_parity);
         self.manual_cq_active = true;
         self.retries = 0;
         self.idle_slots = 0;
-        self.start_slot = 0;
+        self.start_slot = start_slot;
     }
 
     pub fn stop_manual_cq(&mut self) {
@@ -194,6 +233,7 @@ impl QsoStateMachine {
         self.tx_parity = None;
         self.manual_cq_active = false;
         self.retries = 0;
+        self.idle_slots = 0;
     }
 
     fn finish(&mut self) {
@@ -217,8 +257,8 @@ impl QsoStateMachine {
         }
     }
 
-    /// Determines whether the runtime should receive or transmit in the next slot.
-    pub fn next_action(&mut self, slot_parity: bool) -> Action {
+    /// Returns the next action without mutating any state.
+    pub fn next_action(&self, slot_parity: bool) -> Action {
         if self.state == QsoState::Idle {
             return Action::Receive;
         }
@@ -230,7 +270,6 @@ impl QsoStateMachine {
             return Action::Receive;
         }
         if self.retries >= self.retry_limit() {
-            self.reset();
             return Action::Receive;
         }
 
@@ -252,22 +291,46 @@ impl QsoStateMachine {
             }
             QsoState::Rr73Sent => {
                 let t = self.target.as_ref().unwrap();
-                let text = format!("{} {} RR73", t.call, self.my_call);
-                self.retries += 1;
-                self.finish();
-                return Action::Transmit { text };
+                format!("{} {} RR73", t.call, self.my_call)
             }
             QsoState::Send73 => {
                 let t = self.target.as_ref().unwrap();
-                let text = format!("{} {} 73", t.call, self.my_call);
-                self.retries += 1;
-                self.finish();
-                return Action::Transmit { text };
+                format!("{} {} 73", t.call, self.my_call)
             }
             QsoState::Idle => return Action::Receive,
         };
-        self.retries += 1;
         Action::Transmit { text }
+    }
+
+    /// Same as [`Self::next_action`], but returns `None` without touching state
+    /// when transmission is disabled.
+    pub fn next_action_if(&mut self, tx_enabled: bool, slot_parity: bool) -> Option<Action> {
+        if !tx_enabled {
+            return None;
+        }
+        let action = self.next_action(slot_parity);
+        if action == Action::Receive
+            && self.state != QsoState::Idle
+            && self.tx_parity == Some(slot_parity)
+            && self.retries >= self.retry_limit()
+        {
+            self.reset();
+        }
+        Some(action)
+    }
+
+    /// Commits state advancement after a transmit action was actually played.
+    pub fn on_tx_played(&mut self, action: &Action, slot_parity: bool) {
+        if !matches!(action, Action::Transmit { .. }) {
+            return;
+        }
+        if self.tx_parity != Some(slot_parity) || self.state == QsoState::Idle {
+            return;
+        }
+        self.retries = self.retries.saturating_add(1);
+        if matches!(self.state, QsoState::Rr73Sent | QsoState::Send73) {
+            self.finish();
+        }
     }
 
     /// Consumes decoded FT8 text and updates the internal state machine for the next interaction.
@@ -285,38 +348,26 @@ impl QsoStateMachine {
             self.reset();
         }
 
-        if results.is_empty() {
-            self.idle_slots = self.idle_slots.saturating_add(1);
-        } else {
-            self.idle_slots = 0;
+        if self.state == QsoState::Idle {
+            if results.is_empty() {
+                self.idle_slots = self.idle_slots.saturating_add(1);
+            } else {
+                self.idle_slots = 0;
+            }
         }
 
         match self.state {
             QsoState::Idle => {
-                if self.idle_slots_before_cq > 0 && self.idle_slots >= self.idle_slots_before_cq {
+                if self.auto_cq
+                    && self.idle_slots_before_cq > 0
+                    && self.idle_slots >= self.idle_slots_before_cq
+                {
                     self.state = QsoState::CqSent;
                     self.tx_parity = Some(!rx_parity);
                     self.manual_cq_active = true;
                     self.target = None;
                     self.retries = 0;
                     self.idle_slots = 0;
-                    self.start_slot = rx_slot;
-                    return;
-                }
-                if !self.manual_cq_active
-                    && (self.auto_reply_cq || self.auto_reply_new_grid || self.auto_reply_new_dxcc)
-                    && let Some((call, grid)) = self.best_cq_candidate(results)
-                {
-                    self.target = Some(Target {
-                        call,
-                        grid: Some(grid),
-                        their_snr: None,
-                        my_snr: None,
-                    });
-                    self.state = QsoState::ReplySent;
-                    self.tx_parity = Some(!rx_parity);
-                    self.manual_cq_active = false;
-                    self.retries = 0;
                     self.start_slot = rx_slot;
                 }
             }
@@ -344,7 +395,7 @@ impl QsoStateMachine {
                 for d in results {
                     if let Some((call, snr)) = parse_me_other_rreport(&d.text, &self.my_call)
                         && let Some(ref mut t) = self.target
-                        && t.call == call
+                        && t.call.eq_ignore_ascii_case(&call)
                     {
                         t.my_snr = Some(snr);
                         self.state = QsoState::Rr73Sent;
@@ -357,7 +408,7 @@ impl QsoStateMachine {
                 for d in results {
                     if let Some((call, snr)) = parse_me_other_report(&d.text, &self.my_call)
                         && let Some(ref mut t) = self.target
-                        && t.call == call
+                        && t.call.eq_ignore_ascii_case(&call)
                     {
                         t.my_snr = Some(snr);
                         t.their_snr = Some(d.snr_db.round() as i32);
@@ -373,7 +424,7 @@ impl QsoStateMachine {
                         && self
                             .target
                             .as_ref()
-                            .map(|t| t.call == call)
+                            .map(|t| t.call.eq_ignore_ascii_case(&call))
                             .unwrap_or(false)
                     {
                         self.state = QsoState::Send73;
@@ -384,49 +435,6 @@ impl QsoStateMachine {
             }
             _ => {}
         }
-    }
-
-    /// Picks the highest-priority CQ to auto-reply to.
-    ///
-    /// Priority: new DXCC (0) > new grid (1) > new call (2). A lower number wins.
-    /// Returns `None` when no candidate satisfies any enabled rule.
-    fn best_cq_candidate(&self, results: &[Decoded]) -> Option<(String, String)> {
-        let mut best: Option<(u8, String, String)> = None;
-        for d in results {
-            let Some((call, grid)) = parse_cq(&d.text) else {
-                continue;
-            };
-            if call == self.my_call {
-                continue;
-            }
-            if !self.reply_b4 && self.worked.contains(&call) {
-                continue;
-            }
-
-            let is_new_dxcc = crate::dxcc::entity_for_call(&call)
-                .map(|e| !self.worked_dxcc.contains(&e))
-                .unwrap_or(false);
-            let is_new_grid = is_maidenhead_grid(&grid) && !self.worked_grids.contains(&grid);
-
-            let priority = if is_new_dxcc && self.auto_reply_new_dxcc {
-                0u8
-            } else if is_new_grid && self.auto_reply_new_grid {
-                1u8
-            } else if self.auto_reply_cq {
-                2u8
-            } else {
-                continue;
-            };
-
-            let better = match &best {
-                None => true,
-                Some((p, _, _)) => priority < *p,
-            };
-            if better {
-                best = Some((priority, call, grid));
-            }
-        }
-        best.map(|(_, call, grid)| (call, grid))
     }
 
     pub fn state_name(&self) -> &'static str {
@@ -446,78 +454,134 @@ pub fn format_snr(snr: i32) -> String {
     if snr >= 0 {
         format!("+{:02}", snr)
     } else {
-        format!("-{:02}", -snr)
+        format!("-{:02}", snr.unsigned_abs())
     }
 }
 
-/// Returns whether the token is a valid Maidenhead grid square.
-///
-/// Keeps the same rule as the UI helper in `ui::feed`, so that the QSO
-/// independent of the presentation layer.
-fn is_maidenhead_grid(s: &str) -> bool {
-    match s {
-        "RR73" | "RRR" | "73" => return false,
-        _ => {}
-    }
-    if s.starts_with('R') && s.len() <= 4 {
-        return false;
-    }
-    if (s.starts_with('+') || s.starts_with('-')) && s.len() <= 3 {
+/// Returns whether the token is a valid Maidenhead grid square (4 or 6 chars).
+pub fn is_maidenhead_grid(s: &str) -> bool {
+    if !s.is_ascii() || s.eq_ignore_ascii_case("RR73") {
         return false;
     }
     let b = s.as_bytes();
-    b.len() >= 4
-        && (b'A'..=b'R').contains(&b[0])
-        && (b'A'..=b'R').contains(&b[1])
-        && b[2].is_ascii_digit()
-        && b[3].is_ascii_digit()
+    if b.len() != 4 && b.len() != 6 {
+        return false;
+    }
+    let upper = |c: u8| c.to_ascii_uppercase();
+    if !(b'A'..=b'R').contains(&upper(b[0]))
+        || !(b'A'..=b'R').contains(&upper(b[1]))
+        || !b[2].is_ascii_digit()
+        || !b[3].is_ascii_digit()
+    {
+        return false;
+    }
+    if b.len() == 6
+        && (!(b'A'..=b'X').contains(&upper(b[4])) || !(b'A'..=b'X').contains(&upper(b[5])))
+    {
+        return false;
+    }
+    true
 }
 
+/// Basic callsign sanity check: letters, digits and optional portable slash.
+pub fn is_valid_callsign(call: &str) -> bool {
+    if call.len() < 3 || call.len() > 12 || !call.is_ascii() {
+        return false;
+    }
+    if call.starts_with('/') || call.ends_with('/') {
+        return false;
+    }
+    let mut has_alpha = false;
+    let mut has_digit = false;
+    for b in call.bytes() {
+        if b.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if b.is_ascii_digit() {
+            has_digit = true;
+        } else if b != b'/' {
+            return false;
+        }
+    }
+    has_alpha && has_digit
+}
+
+/// // 解析 CQ 消息并返回呼号与网格，支持 CQ DX/BY/TEST/POTA 等修饰词。
 pub fn parse_cq(text: &str) -> Option<(String, String)> {
     let p: Vec<&str> = text.split_whitespace().collect();
-    if p.len() >= 3 && p[0] == "CQ" {
-        Some((p[1].to_string(), p[2].to_string()))
+    if p.len() < 3 || !p[0].eq_ignore_ascii_case("CQ") {
+        return None;
+    }
+    for pair in p[1..].windows(2) {
+        if is_valid_callsign(pair[0]) && is_maidenhead_grid(pair[1]) {
+            return Some((pair[0].to_ascii_uppercase(), pair[1].to_ascii_uppercase()));
+        }
+    }
+    None
+}
+
+fn parse_me_other_grid(text: &str, my_call: &str) -> Option<(String, String)> {
+    let p: Vec<&str> = text.split_whitespace().collect();
+    if p.len() < 3
+        || !p[0].eq_ignore_ascii_case(my_call)
+        || p[1].eq_ignore_ascii_case(my_call)
+        || !is_valid_callsign(p[1])
+        || !is_maidenhead_grid(p[2])
+    {
+        return None;
+    }
+    Some((p[1].to_ascii_uppercase(), p[2].to_ascii_uppercase()))
+}
+
+fn parse_snr_token(token: &str) -> Option<i32> {
+    let snr = token.parse::<i32>().ok()?;
+    if (SNR_MIN..=SNR_MAX).contains(&snr) {
+        Some(snr)
     } else {
         None
     }
 }
 
-fn parse_me_other_grid(text: &str, my_call: &str) -> Option<(String, String)> {
-    let p: Vec<&str> = text.split_whitespace().collect();
-    if p.len() < 3 || p[0] != my_call || p[1] == my_call {
-        return None;
-    }
-    Some((p[1].to_string(), p[2].to_string()))
-}
-
 fn parse_me_other_report(text: &str, my_call: &str) -> Option<(String, i32)> {
     let p: Vec<&str> = text.split_whitespace().collect();
-    if p.len() < 3 || p[0] != my_call {
+    if p.len() < 3
+        || !p[0].eq_ignore_ascii_case(my_call)
+        || p[1].eq_ignore_ascii_case(my_call)
+        || !is_valid_callsign(p[1])
+    {
         return None;
     }
-    if p[2].starts_with('R') {
+    if p[2].starts_with('R') || p[2].starts_with('r') {
         return None;
     }
-    let snr = p[2].parse::<i32>().ok()?;
-    Some((p[1].to_string(), snr))
+    let snr = parse_snr_token(p[2])?;
+    Some((p[1].to_ascii_uppercase(), snr))
 }
 
 fn parse_me_other_rreport(text: &str, my_call: &str) -> Option<(String, i32)> {
     let p: Vec<&str> = text.split_whitespace().collect();
-    if p.len() < 3 || p[0] != my_call {
+    if p.len() < 3
+        || !p[0].eq_ignore_ascii_case(my_call)
+        || p[1].eq_ignore_ascii_case(my_call)
+        || !is_valid_callsign(p[1])
+    {
         return None;
     }
-    let r = p[2].strip_prefix('R')?;
-    let snr = r.parse::<i32>().ok()?;
-    Some((p[1].to_string(), snr))
+    let r = p[2].strip_prefix('R').or_else(|| p[2].strip_prefix('r'))?;
+    let snr = parse_snr_token(r)?;
+    Some((p[1].to_ascii_uppercase(), snr))
 }
 
 fn parse_me_other_with(text: &str, my_call: &str, token: &str) -> Option<String> {
     let p: Vec<&str> = text.split_whitespace().collect();
-    if p.len() < 3 || p[0] != my_call || p[2] != token {
+    if p.len() < 3
+        || !p[0].eq_ignore_ascii_case(my_call)
+        || p[1].eq_ignore_ascii_case(my_call)
+        || !is_valid_callsign(p[1])
+        || p[2] != token
+    {
         return None;
     }
-    Some(p[1].to_string())
+    Some(p[1].to_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -525,16 +589,27 @@ mod tests {
     use super::*;
 
     fn make(cq: bool, new_grid: bool, new_dxcc: bool) -> QsoStateMachine {
+        make_with_auto_cq(cq, new_grid, new_dxcc, false, 0)
+    }
+
+    fn make_with_auto_cq(
+        cq: bool,
+        new_grid: bool,
+        new_dxcc: bool,
+        auto_cq: bool,
+        idle_slots_before_cq: u32,
+    ) -> QsoStateMachine {
         QsoStateMachine::new(
             "JA1ABC".to_string(),
             "PM95".to_string(),
             3,
             1,
+            auto_cq,
             cq,
             new_grid,
             new_dxcc,
             false,
-            0,
+            idle_slots_before_cq,
             HashSet::new(),
             HashSet::new(),
             HashSet::new(),
@@ -544,18 +619,29 @@ mod tests {
     #[test]
     fn manual_cq_schedules_tx_for_configured_slot_parity() {
         let mut qso = make(false, false, false);
-        qso.start_manual_cq(true);
+        qso.start_manual_cq(true, 7);
         assert_eq!(qso.state_name(), "CQ");
         assert!(
             matches!(qso.next_action(true), Action::Transmit { text } if text == "CQ JA1ABC PM95")
         );
         assert_eq!(qso.next_action(false), Action::Receive);
+        assert_eq!(qso.start_slot, 7);
+    }
+
+    #[test]
+    fn manual_reply_to_odd_slot_transmits_on_even_slot() {
+        let mut qso = make(false, false, false);
+        qso.start_manual_qso("JA2XYZ".into(), Some("PM95".into()), true, 7);
+        assert_eq!(qso.next_action(true), Action::Receive);
+        assert!(
+            matches!(qso.next_action(false), Action::Transmit { text } if text == "JA2XYZ JA1ABC PM95")
+        );
     }
 
     #[test]
     fn manual_cq_ignores_opposite_parity() {
         let mut qso = make(false, false, false);
-        qso.start_manual_cq(false);
+        qso.start_manual_cq(false, 0);
         assert_eq!(
             qso.next_action(false),
             Action::Transmit {
@@ -578,5 +664,137 @@ mod tests {
         assert_eq!(qso.working_target_call(), None);
         qso.state = QsoState::ReportSent;
         assert_eq!(qso.working_target_call(), Some("ID1OHJ"));
+    }
+
+    #[test]
+    fn parse_cq_accepts_modifiers() {
+        assert_eq!(
+            parse_cq("CQ DX JA1ABC PM95"),
+            Some(("JA1ABC".into(), "PM95".into()))
+        );
+        assert_eq!(
+            parse_cq("CQ TEST JA1ABC PM95"),
+            Some(("JA1ABC".into(), "PM95".into()))
+        );
+        assert_eq!(
+            parse_cq("CQ POTA JA1ABC RO89"),
+            Some(("JA1ABC".into(), "RO89".into()))
+        );
+        assert_eq!(
+            parse_cq("CQ ZONE 3 JA1ABC PM95"),
+            Some(("JA1ABC".into(), "PM95".into()))
+        );
+        assert_eq!(
+            parse_cq("CQ BY BH8GUQ OM89"),
+            Some(("BH8GUQ".into(), "OM89".into()))
+        );
+        assert_eq!(parse_cq("CQ DX JA1ABC"), None);
+        assert_eq!(parse_cq("CQ DX JA1ABC XXX"), None);
+    }
+
+    #[test]
+    fn maidenhead_validation_is_strict() {
+        assert!(is_maidenhead_grid("PM95"));
+        assert!(is_maidenhead_grid("RO89"));
+        assert!(is_maidenhead_grid("OM89AA"));
+        assert!(!is_maidenhead_grid("PM95A"));
+        assert!(!is_maidenhead_grid("PM95AAAA"));
+        assert!(!is_maidenhead_grid("SM95"));
+        assert!(!is_maidenhead_grid("RR73"));
+        assert!(!is_maidenhead_grid("PM9"));
+    }
+
+    #[test]
+    fn report_parsers_validate_sender_and_range() {
+        assert_eq!(
+            parse_me_other_report("JA1ABC W1AW -10", "JA1ABC"),
+            Some(("W1AW".into(), -10))
+        );
+        assert_eq!(parse_me_other_report("JA1ABC JA1ABC -10", "JA1ABC"), None);
+        assert_eq!(parse_me_other_report("JA1ABC W1AW -51", "JA1ABC"), None);
+        assert_eq!(parse_me_other_report("JA1ABC W1AW 51", "JA1ABC"), None);
+        assert_eq!(
+            parse_me_other_rreport("JA1ABC W1AW R-05", "JA1ABC"),
+            Some(("W1AW".into(), -5))
+        );
+        assert_eq!(parse_me_other_rreport("JA1ABC W1AW -5", "JA1ABC"), None);
+        assert_eq!(
+            parse_me_other_grid("JA1ABC W1AW PM95", "JA1ABC"),
+            Some(("W1AW".into(), "PM95".into()))
+        );
+        assert_eq!(parse_me_other_grid("JA1ABC W1AW PM9", "JA1ABC"), None);
+    }
+
+    #[test]
+    fn snr_format_handles_min_value() {
+        assert_eq!(format_snr(-10), "-10");
+        assert_eq!(format_snr(5), "+05");
+        assert_eq!(
+            format_snr(i32::MIN),
+            format!("-{}", i32::MIN.unsigned_abs())
+        );
+    }
+
+    #[test]
+    fn start_manual_qso_uses_grid_and_rejects_self() {
+        let mut qso = make(false, false, false);
+        qso.start_manual_qso("W1AW".into(), Some("fn31".into()), false, 3);
+        assert_eq!(qso.target.as_ref().unwrap().grid.as_deref(), Some("FN31"));
+        assert_eq!(qso.start_slot, 3);
+        qso.start_manual_qso("ja1abc".into(), Some("PM95".into()), false, 4);
+        assert_eq!(qso.target.as_ref().unwrap().call, "W1AW");
+    }
+
+    #[test]
+    fn tx_gate_and_commit_are_separate() {
+        let mut qso = make(false, false, false);
+        qso.start_manual_cq(true, 1);
+        assert_eq!(qso.next_action_if(false, true), None);
+        assert_eq!(qso.retries, 0);
+        assert_eq!(qso.state_name(), "CQ");
+        let action = qso.next_action_if(true, true).unwrap();
+        assert!(matches!(action, Action::Transmit { .. }));
+        assert_eq!(qso.retries, 0);
+        qso.on_tx_played(&action, true);
+        assert_eq!(qso.retries, 1);
+        // Wrong parity does not advance.
+        qso.on_tx_played(&action, false);
+        assert_eq!(qso.retries, 1);
+    }
+
+    #[test]
+    fn rr73_completion_waits_for_played_transmission() {
+        let mut qso = make(false, false, false);
+        qso.target = Some(Target {
+            call: "W1AW".into(),
+            grid: Some("FN31".into()),
+            their_snr: Some(-5),
+            my_snr: Some(-7),
+        });
+        qso.state = QsoState::Rr73Sent;
+        qso.tx_parity = Some(true);
+        let action = qso.next_action(true);
+        assert!(matches!(action, Action::Transmit { ref text } if text == "W1AW JA1ABC RR73"));
+        assert!(qso.take_completed().is_none());
+        qso.on_tx_played(&action, true);
+        let done = qso.take_completed().expect("completed after TX");
+        assert_eq!(done.call, "W1AW");
+        assert_eq!(qso.state_name(), "Idle");
+    }
+
+    #[test]
+    fn idle_slots_only_increment_when_idle_and_auto_cq_is_gated() {
+        let mut qso = make_with_auto_cq(false, false, false, true, 2);
+        qso.on_decode(&[], false, 1);
+        assert_eq!(qso.idle_slots, 1);
+        qso.on_decode(&[], false, 2);
+        assert_eq!(qso.state_name(), "CQ");
+        qso.reset();
+        assert_eq!(qso.idle_slots, 0);
+
+        let mut disabled = make_with_auto_cq(false, false, false, false, 1);
+        disabled.on_decode(&[], false, 1);
+        assert_eq!(disabled.state_name(), "Idle");
+        assert_eq!(disabled.idle_slots, 1);
     }
 }

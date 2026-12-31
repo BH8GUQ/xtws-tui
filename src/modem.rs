@@ -43,6 +43,7 @@ impl SlotDecoder {
         }
     }
 
+    /// // 按当前协议解码一个时隙的 PCM 音频。
     pub fn decode(&mut self, audio: &[i16]) -> Vec<Decoded> {
         match self {
             Self::Ft8(decoder) => decode_ft8_slot(decoder, audio),
@@ -60,27 +61,29 @@ pub fn slot_for_protocol(protocol: &str) -> Duration {
     }
 }
 
-/// Synthesizes a complete FT8 transmission frame with the configured TX offset and silence padding.
+/// Synthesizes an FT8 transmission frame (fits inside a 15-second slot).
 pub fn synthesize_ft8_audio(msg77: &[u8; 77], cfg: &config::TxConfig) -> Vec<i16> {
     let tones = message_to_tones::<Ft8>(msg77);
     let frame = synthesize_i16::<Ft8>(&tones, cfg.sample_rate, cfg.tx_offset_hz, cfg.amplitude);
-
-    let mut audio = vec![0i16; (15 * cfg.sample_rate) as usize];
-    let start = (cfg.ft8_start_delay_seconds * cfg.sample_rate as f32) as usize;
-    let end = (start + frame.len()).min(audio.len());
-    audio[start..end].copy_from_slice(&frame[..end - start]);
-
-    audio
+    place_frame(&frame, cfg.ft8_start_delay_seconds, cfg.sample_rate)
 }
 
-/// Synthesizes a complete FT4 transmission frame matching the 7.5-second slot.
+/// Synthesizes an FT4 transmission frame (fits inside a 7.5-second slot).
 pub fn synthesize_ft4_audio(msg77: &[u8; 77], cfg: &config::TxConfig) -> Vec<i16> {
     let tones = message_to_tones::<Ft4>(msg77);
     let frame = synthesize_i16::<Ft4>(&tones, cfg.sample_rate, cfg.tx_offset_hz, cfg.amplitude);
-    let mut audio = vec![0i16; (7.5 * cfg.sample_rate as f32) as usize];
-    let start = (cfg.ft4_start_delay_seconds * cfg.sample_rate as f32) as usize;
-    let end = (start + frame.len()).min(audio.len());
-    audio[start..end].copy_from_slice(&frame[..end - start]);
+    place_frame(&frame, cfg.ft4_start_delay_seconds, cfg.sample_rate)
+}
+
+fn place_frame(frame: &[i16], delay_seconds: f32, sample_rate: u32) -> Vec<i16> {
+    let delay = if delay_seconds.is_finite() {
+        delay_seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let start = (delay * sample_rate as f32) as usize;
+    let mut audio = vec![0i16; start + frame.len()];
+    audio[start..start + frame.len()].copy_from_slice(frame);
     audio
 }
 
@@ -131,7 +134,42 @@ pub fn slot_parity_for_time(now: SystemTime, slot: Duration) -> bool {
     slot_index_for_time(now, slot) % 2 == 1
 }
 
-/// Returns whether a slot index is odd, matching the parity used in FT8 processing.
-pub fn slot_parity_for_index(slot_index: u64) -> bool {
-    slot_index % 2 == 1
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthesized_frames_fit_inside_their_slots() {
+        let cfg = config::TxConfig::default();
+        let msg = [0u8; 77];
+        let ft8 = synthesize_ft8_audio(&msg, &cfg);
+        let ft4 = synthesize_ft4_audio(&msg, &cfg);
+        assert!(ft8.len() < (FT8_SLOT.as_secs_f64() * cfg.sample_rate as f64) as usize);
+        assert!(ft4.len() < (FT4_SLOT.as_secs_f64() * cfg.sample_rate as f64) as usize);
+    }
+
+    #[test]
+    fn extreme_delay_does_not_panic() {
+        let cfg = config::TxConfig {
+            ft8_start_delay_seconds: f32::NAN,
+            ..Default::default()
+        };
+        let _ = synthesize_ft8_audio(&[0u8; 77], &cfg);
+    }
+
+    #[test]
+    fn slot_boundaries_and_parity_are_consistent() {
+        let t0 = UNIX_EPOCH + Duration::from_secs(30);
+        assert_eq!(time_until_next_boundary(t0, FT8_SLOT), Duration::ZERO);
+        assert_eq!(slot_index_for_time(t0, FT8_SLOT), 2);
+        assert!(!slot_parity_for_time(t0, FT8_SLOT));
+        assert_eq!(
+            slot_index_for_time(t0 + Duration::from_millis(7500), FT4_SLOT),
+            5
+        );
+        assert!(slot_parity_for_time(
+            t0 + Duration::from_millis(7500),
+            FT4_SLOT
+        ));
+    }
 }

@@ -15,7 +15,12 @@ const TX_ROWS_HEIGHT: u16 = 6;
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
     state.hit_rects = super::HitRects::default();
-    let left_percent = ui_config.left_percent.clamp(30, 75);
+    if area.width < 80 {
+        // Compact single-column fallback: keep the main list and selection visible.
+        draw_rx(frame, area, state, ui_config);
+        return;
+    }
+    let left_percent = ui_config.left_percent.clamp(52, 80);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -24,17 +29,27 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
         ])
         .split(area);
     draw_rx(frame, columns[0], state, ui_config);
-    let right_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(10),
-            Constraint::Length(8),
-            Constraint::Min(3),
-        ])
-        .split(columns[1]);
-    draw_tx(frame, right_rows[0], state);
-    draw_rig(frame, right_rows[1], state);
-    draw_qso_messages(frame, right_rows[2], state);
+    if area.width < 100 {
+        // Narrow split layout: list plus compact TX/QSO detail, auxiliary radio hidden.
+        let right_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(10), Constraint::Min(2)])
+            .split(columns[1]);
+        draw_tx(frame, right_rows[0], state);
+        draw_qso_messages(frame, right_rows[1], state, ui_config);
+    } else {
+        let right_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(10),
+                Constraint::Min(2),
+                Constraint::Length(7),
+            ])
+            .split(columns[1]);
+        draw_tx(frame, right_rows[0], state);
+        draw_qso_messages(frame, right_rows[1], state, ui_config);
+        draw_rig(frame, right_rows[2], state);
+    }
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
@@ -44,7 +59,11 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
         "{} {}   {} {}",
         if focused { "▶" } else { " " },
         t(zh, "Band Activity", "频段活动"),
-        state.left_lines.len(),
+        state
+            .left_lines
+            .iter()
+            .filter(|line| !line.text.starts_with("---"))
+            .count(),
         t(zh, "lines", "条")
     );
     let block = panel(
@@ -63,6 +82,39 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
     if state.left_cursor >= state.left_scroll + visible {
         state.left_scroll = state.left_cursor + 1 - visible;
     }
+    if state.left_lines.is_empty() {
+        let zh = state.settings.config.ui.is_chinese();
+        let theme = super::theme::global();
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                t(zh, "  [~] No decoded messages yet", "  [~] 暂无解码信息"),
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                t(
+                    zh,
+                    "      Waiting for the next FT8/FT4 slot",
+                    "      正在等待下一个 FT8/FT4 时隙",
+                ),
+                Style::default().fg(theme.muted),
+            )),
+            Line::from(Span::styled(
+                t(
+                    zh,
+                    "      Tab focus · Enter reply/send · F2 settings",
+                    "      Tab 切栏 · Enter 回复/发射 · F2 设置",
+                ),
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        state.hit_rects.rx_list = inner;
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(empty), inner);
+        return;
+    }
     let lines: Vec<Line> = state
         .left_lines
         .iter()
@@ -71,6 +123,30 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
         .take(visible)
         .map(|(index, line)| {
             let selected = index == state.left_cursor && focused;
+            if line.text.starts_with("---")
+                && let Some(rendered) =
+                    super::feed::render_divider_line(&line.text, usize::from(inner.width))
+            {
+                let theme = super::theme::global();
+                let text = if selected {
+                    format!("❯{}", &rendered[1..])
+                } else {
+                    rendered
+                };
+                let style = if selected {
+                    if theme.mono() {
+                        Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(theme.selection_fg)
+                            .bg(theme.selection)
+                            .add_modifier(Modifier::BOLD)
+                    }
+                } else {
+                    Style::default().fg(theme.muted)
+                };
+                return Line::from(Span::styled(text, style));
+            }
             let color = line
                 .tag
                 .as_ref()
@@ -81,20 +157,38 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
                 .as_ref()
                 .map(|tag| format!(" {:^width$} ", tag.label, width = TAG_COLUMN_WIDTH - 2))
                 .unwrap_or_else(|| " ".repeat(TAG_COLUMN_WIDTH));
+            let theme = super::theme::global();
             let style = if selected {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+                if theme.mono() {
+                    Style::default()
+                        .fg(Color::Reset)
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    Style::default()
+                        .fg(theme.selection_fg)
+                        .bg(theme.selection)
+                        .add_modifier(Modifier::BOLD)
+                }
             } else {
                 Style::default().fg(color)
             };
+            let badge = matches!(
+                line.tag.as_ref().map(|tag| tag.color_key),
+                Some(ColorKey::NewGrid | ColorKey::NewDxcc)
+            );
             let tag_style = if selected {
                 style
+            } else if badge {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
             };
+            let pointer = if selected { "❯" } else { " " };
             Line::from(vec![
+                Span::styled(pointer.to_string(), style),
                 Span::styled(tag_text, tag_style),
                 Span::styled(format!(" {}", line.text), style),
             ])
@@ -105,25 +199,39 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Builds the six standard FT8 message slots shown in the TX pane.
+/// Builds the six WSJT-X message slots: TX1-TX5 QSO sequence, TX6 CQ.
 pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
     let my_call = &state.my_call;
     let my_grid = &state.my_grid;
-    let mut messages = vec![(String::from("TX1"), format!("CQ {my_call} {my_grid}"))];
+    let cq = format!("CQ {my_call} {my_grid}");
+    let mut messages = Vec::with_capacity(TX_SLOT_COUNT);
     match &state.dx_call {
         Some(call) => {
-            messages.push((String::from("TX2"), format!("{call} {my_call} {my_grid}")));
-            messages.push((String::from("TX3"), format!("{call} {my_call} -10")));
-            messages.push((String::from("TX4"), format!("{call} {my_call} R-10")));
+            messages.push((String::from("TX1"), format!("{call} {my_call} {my_grid}")));
+            messages.push((
+                String::from("TX2"),
+                format!("{call} {my_call} {}", state.dx_report.unwrap_or(-10)),
+            ));
+            messages.push((
+                String::from("TX3"),
+                format!("{call} {my_call} R{}", state.dx_rreport.unwrap_or(-10)),
+            ));
+            messages.push((String::from("TX4"), format!("{call} {my_call} RR73")));
             messages.push((String::from("TX5"), format!("{call} {my_call} 73")));
-            messages.push((String::from("TX6"), format!("{call} {my_call} RR73")));
         }
         None => {
-            for index in 2..=TX_SLOT_COUNT {
-                messages.push((format!("TX{index}"), format!("<call> {my_call} ...")));
-            }
+            let placeholder = state.dx_grid.as_deref().unwrap_or("....");
+            messages.push((
+                String::from("TX1"),
+                format!("<call> {my_call} {placeholder}"),
+            ));
+            messages.push((String::from("TX2"), format!("<call> {my_call} -10")));
+            messages.push((String::from("TX3"), format!("<call> {my_call} R-10")));
+            messages.push((String::from("TX4"), format!("<call> {my_call} RR73")));
+            messages.push((String::from("TX5"), format!("<call> {my_call} 73")));
         }
     }
+    messages.push((String::from("TX6"), cq));
     messages
 }
 
@@ -131,9 +239,9 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Tx;
     let title = if focused {
-        t(zh, "▶ DX Call / TX Messages", "▶ DX 呼号 / 发送消息")
+        t(zh, "▶ TX Messages", "▶ 发送消息")
     } else {
-        t(zh, "  DX Call / TX Messages", "  DX 呼号 / 发送消息")
+        t(zh, "  TX Messages", "  发送消息")
     };
     let block = panel(
         title,
@@ -147,80 +255,68 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let dx_call = state.dx_call.clone().unwrap_or_else(|| "----".to_string());
     let header = Line::from(vec![
         Span::styled(
-            format!(" {}: ", t(zh, "DX Call", "DX 呼号")),
+            format!(" {}: ", t(zh, "DX", "呼号")),
             Style::default().fg(Color::DarkGray),
         ),
         Span::styled(
-            format!("{:<10}", dx_call),
+            format!("{dx_call:<10}"),
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {}: ", t(zh, "My Grid", "本国网格")),
+            format!(" {}: ", t(zh, "Grid", "网格")),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(
-            format!("{} {}", state.my_call, state.my_grid),
-            Style::default().fg(Color::Cyan),
-        ),
+        Span::styled(state.my_grid.clone(), Style::default().fg(Color::Cyan)),
     ]);
-    let sub_header = Line::from(vec![
-        Span::styled(
-            format!(" {}: ", t(zh, "Active slot", "当前消息")),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::styled(
-            format!("TX{}", state.tx_slot + 1),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            t(zh, "   (↑↓ / click to select)", "   (↑↓ / 点击选择)"),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]);
-    let mut lines = vec![header, sub_header];
+    let mut lines = vec![header];
+
     let messages = tx_slot_messages(state);
+    let theme = super::theme::global();
     for (index, (label, message)) in messages.iter().enumerate() {
-        let selected = index == state.tx_slot;
+        let selected = focused && index == state.tx_slot;
+        let current = index == state.active_tx_slot;
         let style = if selected {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else if state.dx_call.is_some() || index == 0 {
-            Style::default().fg(Color::White)
+            if theme.mono() {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default()
+                    .fg(theme.selection_fg)
+                    .bg(theme.selection)
+                    .add_modifier(Modifier::BOLD)
+            }
+        } else if state.dx_call.is_some() || current {
+            Style::default().fg(theme.foreground)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(theme.muted)
+        };
+        let pointer = if selected { "❯" } else { " " };
+        let marker = if current {
+            t(zh, " ← current", " ← 当前")
+        } else {
+            ""
         };
         lines.push(Line::from(vec![
+            Span::styled(pointer.to_string(), style),
             Span::styled(
-                format!(" {label}  "),
-                style.fg(if selected { Color::Black } else { Color::Cyan }),
+                format!("{label}  "),
+                if selected {
+                    style
+                } else {
+                    Style::default().fg(theme.primary)
+                },
             ),
             Span::styled(format!("{message:<34}"), style),
+            Span::styled(marker, Style::default().fg(theme.muted)),
         ]));
     }
-    if inner.height as usize > lines.len()
-        && let Some(last_tx) = state
-            .right_lines
-            .iter()
-            .rev()
-            .find(|line| line.text.contains(" TX "))
-    {
-        lines.push(Line::from(Span::styled(
-            format!(" {}: {}", t(zh, "last tx", "最近发送"), last_tx.text),
-            Style::default().fg(Color::Yellow),
-        )));
-    }
-    let list_y = inner.y + 2;
+    let list_y = inner.y + 1;
     state.hit_rects.tx_list = Rect {
         x: inner.x,
         y: list_y,
         width: inner.width,
-        height: TX_ROWS_HEIGHT.min(inner.height.saturating_sub(2)),
+        height: TX_ROWS_HEIGHT.min(inner.height.saturating_sub(1)),
     };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -231,9 +327,9 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Radio;
     let title = if focused {
-        t(zh, "▶ Radio / Frequency", "▶ 电台 / 频率")
+        t(zh, "▶ Radio", "▶ 电台")
     } else {
-        t(zh, "  Radio / Frequency", "  电台 / 频率")
+        t(zh, "  Radio", "  电台")
     };
     let border = if focused {
         Color::Yellow
@@ -267,10 +363,6 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 Style::default()
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" {} ", t(zh, "f / click", "f / 点击")),
-                Style::default().fg(Color::DarkGray),
             ),
         ]),
         Line::from(vec![
@@ -309,33 +401,33 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     ];
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(20), Constraint::Length(7)])
+        .constraints([Constraint::Min(20), Constraint::Length(9)])
         .split(inner);
-    let power_lines = vertical_power_lines(inner.height, state.tx_power_percent);
+    let power_lines = vertical_power_lines(inner.height, state.tx_power_percent, zh);
     state.hit_rects.rig_freq = Rect {
-        x: inner.x,
+        x: columns[0].x,
         y: inner.y,
-        width: inner.width,
+        width: columns[0].width,
         height: 1,
     };
     state.hit_rects.rig_mode = Rect {
-        x: inner.x,
+        x: columns[0].x,
         y: inner.y + 1,
-        width: inner.width,
+        width: columns[0].width,
         height: 1,
     };
     state.hit_rects.rig_power = Rect {
         x: columns[1].x,
-        y: columns[1].y,
+        y: columns[1].y + 1,
         width: columns[1].width,
-        height: columns[1].height,
+        height: columns[1].height.saturating_sub(1),
     };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), columns[0]);
     frame.render_widget(Paragraph::new(power_lines), columns[1]);
 }
 
-fn vertical_power_lines(height: u16, percent: u8) -> Vec<Line<'static>> {
+fn vertical_power_lines(height: u16, percent: u8, zh: bool) -> Vec<Line<'static>> {
     let rows = height.saturating_sub(1) as usize;
     let filled = ((usize::from(percent.min(100)) * rows) as f64 / 100.0).round() as usize;
     let color = if percent > 80 {
@@ -350,14 +442,14 @@ fn vertical_power_lines(height: u16, percent: u8) -> Vec<Line<'static>> {
             format!("{:>3}% ", percent),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled("Pwr", Style::default().fg(Color::DarkGray)),
+        Span::styled(t(zh, "Pwr", "功率"), Style::default().fg(Color::DarkGray)),
     ])];
     for row in 0..rows {
         let is_filled = rows.saturating_sub(row) <= filled;
         let ch = if is_filled {
-            "  ██  "
+            "   ██    "
         } else {
-            "  ░░  "
+            "   ░░    "
         };
         let style = if is_filled {
             Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -445,13 +537,13 @@ fn flags_line_two(zh: bool, state: &UiState) -> Line<'static> {
     ])
 }
 
-fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
+fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
     let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Messages;
     let title = if focused {
-        t(zh, "▶ QSO Messages  TX / RX", "▶ 通联消息  发 / 收")
+        t(zh, "▶ QSO", "▶ 通联")
     } else {
-        t(zh, "  QSO Messages  TX / RX", "  通联消息  发 / 收")
+        t(zh, "  QSO", "  通联")
     };
     let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
     let inner = block.inner(area);
@@ -459,6 +551,7 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let visible = inner.height as usize;
     let max_scroll = state.right_lines.len().saturating_sub(visible);
     let scroll = state.messages_scroll.min(max_scroll);
+    state.messages_scroll = scroll;
     let end = state.right_lines.len().saturating_sub(scroll);
     let start = end.saturating_sub(visible);
     let lines: Vec<Line> = state
@@ -467,10 +560,17 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
         .skip(start)
         .take(end.saturating_sub(start))
         .map(|line| {
-            let style = if line.text.starts_with("---") {
-                Style::default().fg(Color::DarkGray)
-            } else if line.tag.is_some() {
-                Style::default().fg(Color::Cyan)
+            if line.text.starts_with("---")
+                && let Some(rendered) =
+                    super::feed::render_divider_line(&line.text, usize::from(inner.width))
+            {
+                return Line::from(Span::styled(
+                    rendered,
+                    Style::default().fg(super::theme::global().muted),
+                ));
+            }
+            let style = if let Some(tag) = &line.tag {
+                Style::default().fg(color_from_key(tag.color_key, ui_config))
             } else if line.text.contains(" TX ") {
                 Style::default().fg(Color::Yellow)
             } else {
@@ -483,11 +583,7 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
     if lines.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(
-                    zh,
-                    " no QSO messages yet - TX and received replies appear here",
-                    " 暂无通联消息，发出的 TX 和收到的回复会显示在这里",
-                ),
+                t(zh, " no QSO messages yet", " 暂无通联消息"),
                 Style::default().fg(Color::DarkGray),
             )),
             inner,
@@ -503,7 +599,18 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         let offset = (row - hits.rx_list.y) as usize;
         let index = (state.left_scroll + offset).min(state.left_lines.len().saturating_sub(1));
         if !state.left_lines.is_empty() {
-            state.left_cursor = index;
+            if state.left_lines[index].selectable {
+                state.left_cursor = index;
+            } else if let Some(next) = (state.left_scroll + offset..state.left_lines.len())
+                .find(|&candidate| state.left_lines[candidate].selectable)
+                .or_else(|| {
+                    (0..index)
+                        .rev()
+                        .find(|&candidate| state.left_lines[candidate].selectable)
+                })
+            {
+                state.left_cursor = next;
+            }
         }
         state.focus = Focus::Rx;
         return;
@@ -511,6 +618,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     if in_rect(hits.tx_list, column, row) {
         let slot = ((row - hits.tx_list.y) as usize).min(TX_SLOT_COUNT - 1);
         state.tx_slot = slot;
+        state.tx_slot_manual = true;
         state.focus = Focus::Tx;
         state.status_message = Some(format!(
             "{} TX{}",
@@ -526,8 +634,8 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     }
     if in_rect(hits.rig_power, column, row) {
         state.focus = Focus::Radio;
-        let rows = hits.rig_power.height.saturating_sub(1).max(1) as usize;
-        let offset = row.saturating_sub(hits.rig_power.y + 1) as usize;
+        let rows = hits.rig_power.height.max(1) as usize;
+        let offset = row.saturating_sub(hits.rig_power.y) as usize;
         let from_bottom = rows.saturating_sub(offset.min(rows));
         let percent = (from_bottom * 100 / rows).min(100) as u8;
         state.tx_power_percent = percent;
@@ -560,6 +668,7 @@ fn in_rect(rect: Rect, column: u16, row: u16) -> bool {
         && row < rect.y + rect.height
 }
 
+/// // 将语义标签映射为经终端能力降级后的颜色。
 pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
     let text = match key {
         ColorKey::NewCall => &ui_config.color_new_call,
@@ -572,10 +681,12 @@ pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
     parse_color(text)
 }
 
-fn parse_color(text: &str) -> Color {
-    let trimmed = text.trim().trim_start_matches('#');
-    if trimmed.len() == 6
-        && let Ok(value) = u32::from_str_radix(trimmed, 16)
+pub(super) fn parse_color(text: &str) -> Color {
+    let trimmed = text.trim();
+    let hex = trimmed.trim_start_matches('#');
+    if hex.len() == 6
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && let Ok(value) = u32::from_str_radix(hex, 16)
     {
         return Color::Rgb(
             (value >> 16) as u8,
@@ -583,12 +694,26 @@ fn parse_color(text: &str) -> Color {
             (value & 0xff) as u8,
         );
     }
-    match text.to_ascii_lowercase().as_str() {
-        "cyan" => Color::Cyan,
-        "yellow" => Color::Yellow,
-        "green" => Color::Green,
+    match trimmed.to_ascii_lowercase().as_str() {
+        "reset" => Color::Reset,
+        "black" => Color::Black,
         "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
         "magenta" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "gray" | "grey" => Color::Gray,
+        "darkgray" | "darkgrey" => Color::DarkGray,
+        "lightred" => Color::LightRed,
+        "lightgreen" => Color::LightGreen,
+        "lightyellow" => Color::LightYellow,
+        "lightblue" => Color::LightBlue,
+        "lightmagenta" => Color::LightMagenta,
+        "lightcyan" => Color::LightCyan,
+        "white" => Color::White,
+        "orange" => Color::Rgb(255, 165, 0),
+        "purple" => Color::Rgb(128, 0, 128),
         _ => Color::White,
     }
 }
@@ -604,11 +729,18 @@ mod tests {
         state.my_grid = "OM89".into();
         let idle = tx_slot_messages(&state);
         assert_eq!(idle.len(), 6);
-        assert!(idle[0].1.starts_with("CQ BH8GUQ"));
+        assert!(idle[5].1.starts_with("CQ BH8GUQ"));
+        assert!(idle[0].1.contains("<call>"));
         state.dx_call = Some("JA1ABC".into());
+        state.dx_report = Some(-7);
+        state.dx_rreport = Some(-5);
         let active = tx_slot_messages(&state);
-        assert_eq!(active[1].1, "JA1ABC BH8GUQ OM89");
-        assert!(active[5].1.ends_with("RR73"));
+        assert_eq!(active[0].1, "JA1ABC BH8GUQ OM89");
+        assert_eq!(active[1].1, "JA1ABC BH8GUQ -7");
+        assert_eq!(active[2].1, "JA1ABC BH8GUQ R-5");
+        assert!(active[3].1.ends_with("RR73"));
+        assert!(active[4].1.ends_with("73"));
+        assert!(active[5].1.starts_with("CQ"));
     }
 
     #[test]
@@ -616,5 +748,25 @@ mod tests {
         assert_eq!(parse_color("#ff8000"), Color::Rgb(255, 128, 0));
         assert_eq!(parse_color("cyan"), Color::Cyan);
         assert_eq!(parse_color("bogus"), Color::White);
+        assert_eq!(parse_color("black"), Color::Black);
+        assert_eq!(parse_color("red"), Color::Red);
+        assert_eq!(parse_color("green"), Color::Green);
+        assert_eq!(parse_color("yellow"), Color::Yellow);
+        assert_eq!(parse_color("blue"), Color::Blue);
+        assert_eq!(parse_color("magenta"), Color::Magenta);
+        assert_eq!(parse_color("gray"), Color::Gray);
+        assert_eq!(parse_color("darkgray"), Color::DarkGray);
+        assert_eq!(parse_color("lightred"), Color::LightRed);
+        assert_eq!(parse_color("lightgreen"), Color::LightGreen);
+        assert_eq!(parse_color("lightyellow"), Color::LightYellow);
+        assert_eq!(parse_color("lightblue"), Color::LightBlue);
+        assert_eq!(parse_color("lightmagenta"), Color::LightMagenta);
+        assert_eq!(parse_color("lightcyan"), Color::LightCyan);
+        assert_eq!(parse_color("white"), Color::White);
+        assert_eq!(parse_color("reset"), Color::Reset);
+        assert_eq!(parse_color("orange"), Color::Rgb(255, 165, 0));
+        assert_eq!(parse_color("purple"), Color::Rgb(128, 0, 128));
+        assert_eq!(parse_color("  CYAN  "), Color::Cyan);
+        assert_eq!(parse_color("#zzzzzz"), Color::White);
     }
 }
