@@ -27,6 +27,7 @@ end
 print = stderr_print
 
 local script_path = arg[1]
+local debug_script = os.getenv("XTWS_DEBUG_SCRIPT") == "1"
 local chunk, load_err = loadfile(script_path)
 if not chunk then
     io.stderr:write(tostring(load_err))
@@ -50,10 +51,16 @@ local function call_score(candidate, context)
             error("script instruction budget exceeded")
         end
     end, "", 1000)
-    local ok, value = pcall(score, candidate, context)
+    local ok, value
+    if debug_script then
+        ok, value = xpcall(score, debug.traceback, candidate, context)
+    else
+        ok, value = pcall(score, candidate, context)
+    end
     debug.sethook()
     if not ok then
-        return nil, tostring(value)
+        local message = tostring(value):gsub("\n", " | ")
+        return nil, message
     end
     if type(value) ~= "number" then
         return nil, "score() must return a number"

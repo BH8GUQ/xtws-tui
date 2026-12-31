@@ -58,7 +58,7 @@ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
 | `tx.tx_offset_hz` | `1500.0` | 发射音频偏移（Hz） |
 | `tx.power_percent` | `66` | 默认发射功率（0–100） |
 | `behavior.auto_operator` | `false` | 自动选择 CQ 并回复 |
-| `auto_reply.min_score` / `script_enabled` | `1.0` / `false` | 自动回复分数阈值 / Lua 脚本开关 |
+| `auto_reply.script_enabled` / `script_path` | `false` / `config/auto_reply.lua` | 启用 Lua 自动应答 / 脚本路径（脚本是唯一判据） |
 | `decode.priority` | `accuracy` | 解码优先级：`speed`、`balanced`、`accuracy` |
 | `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | 日志目录 |
 | `ui.language` / `ui.left_percent` | `en` / `66` | 界面语言 / 收信面板宽度百分比 |
@@ -77,28 +77,46 @@ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
 
 ## Lua 应答脚本
 
-配置 `script_enabled = true` 和 `script_path` 后，脚本中的 `score(candidate, context)` 返回叠加到内置分数上的数值：
+自动应答完全由 Lua 脚本决定：`score(candidate, context)` 返回有限正数表示接受该候选（分数最高者胜出），返回 0 或负数表示拒绝；没有脚本时不自动回复。
 
 ```lua
 function score(candidate, context)
-    local delta = 0
-    if candidate.call:sub(1, 2) == "JA" then delta = delta + 10 end
-    if context.distance_km and context.distance_km < 500 then delta = delta + 30 end
-    if context.snr >= 0 then delta = delta + 5 end
-    if context.worked_before then delta = delta - 1000 end
-    return delta
+    if context.worked_before and not context.is_new_grid then return 0 end
+    local score = 1
+    if candidate.call:sub(1, 2) == "JA" then score = score + 10 end
+    if context.distance_km and context.distance_km < 500 then score = score + 30 end
+    if context.snr >= 0 then score = score + 5 end
+    if context.is_new_dxcc then score = score + 20 end
+    return score
 end
 ```
 
 - `candidate`：`call`、`grid`、`snr`
 - `context`：`my_call`、`my_grid`、`protocol`、`snr`、`distance_km`、`dxcc`、`is_new_call`、`is_new_grid`、`is_new_dxcc`、`worked_before`
 
-脚本由系统 `lua` 执行，出错或超时回退内置分数；注释可使用 UTF-8 中文。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
+脚本由系统 `lua` 执行，出错或超时跳过该候选。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
+
+## 挂机与诊断
+
+- `--headless`：完整挂机模式，无 TUI 运行 QSO 状态机、Lua 应答、日志与 LoTW；stdout 输出解码，stderr 输出状态；`logging.run_log_dir` 下写入 `daemon.jsonl` 和 `daemon.status`。
+- `--check`：检查配置、rigctld 连通性、音频设备、日志目录与 Lua 脚本语法，不发射。
+- `--debug-script`：脚本出错时在错误信息中附带堆栈。
+- `--test-script <candidate.json>`：离线调用 `score()` 并打印 `script_score`，不连接电台或发射。
+- 音频设备断开后自动重连；`--headless` 与 `--no-tui` 下 DT 连续 3 个时隙偏离 ±0.5 秒会输出 stderr 告警，超过 ±1 秒自动禁止发射。
+- 同一主机只允许一个实例运行（锁文件防重复启动）。
+
+`candidate.json` 示例：
+
+```json
+{"candidate":{"call":"JA1ABC","grid":"PM95","snr":-5},
+ "context":{"my_call":"BH8GUQ","my_grid":"OM89","protocol":"FT8","is_new_grid":true}}
+```
 
 ## 终端与离线模式
 
 - `./xtws-tui`：打开 TUI。
-- `./xtws-tui --no-tui`：将解码结果输出到 stdout。
+- `./xtws-tui --no-tui`：仅将解码结果输出到 stdout。
+- `./xtws-tui --headless`：完整自动通联挂机模式。
 - `./xtws-tui --wav <file>`：离线解码 12 kHz 16-bit WAV。
 - TUI 最小支持 60×24，随终端宽度调整布局；支持 `NO_COLOR` 及 16/256 色降级。
 

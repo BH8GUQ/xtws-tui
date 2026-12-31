@@ -58,7 +58,7 @@ Full keys and comments are in [`config/config.toml.example`](config/config.toml.
 | `tx.tx_offset_hz` | `1500.0` | TX audio offset in Hz |
 | `tx.power_percent` | `66` | Default TX power (0–100) |
 | `behavior.auto_operator` | `false` | Pick and reply to CQs automatically |
-| `auto_reply.min_score` / `script_enabled` | `1.0` / `false` | Auto-reply score threshold / Lua script switch |
+| `auto_reply.script_enabled` / `script_path` | `false` / `config/auto_reply.lua` | Enable Lua auto-reply / script path (the script decides) |
 | `decode.priority` | `accuracy` | Decode priority: `speed`, `balanced` or `accuracy` |
 | `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | Log directories |
 | `ui.language` / `ui.left_percent` | `en` / `66` | Language / RX pane width percentage |
@@ -77,28 +77,46 @@ Set `lotw.enabled = true` with `username`, `password`, `station_location` and `t
 
 ## Lua reply script
 
-With `script_enabled = true` and `script_path` set, `score(candidate, context)` returns a value added to the built-in score:
+Automatic replies are decided entirely by the Lua script: `score(candidate, context)` returns a finite positive number to accept a candidate (highest wins) and 0 or a negative number to reject it. Without a script, no automatic reply is made.
 
 ```lua
 function score(candidate, context)
-    local delta = 0
-    if candidate.call:sub(1, 2) == "JA" then delta = delta + 10 end
-    if context.distance_km and context.distance_km < 500 then delta = delta + 30 end
-    if context.snr >= 0 then delta = delta + 5 end
-    if context.worked_before then delta = delta - 1000 end
-    return delta
+    if context.worked_before and not context.is_new_grid then return 0 end
+    local score = 1
+    if candidate.call:sub(1, 2) == "JA" then score = score + 10 end
+    if context.distance_km and context.distance_km < 500 then score = score + 30 end
+    if context.snr >= 0 then score = score + 5 end
+    if context.is_new_dxcc then score = score + 20 end
+    return score
 end
 ```
 
 - `candidate`: `call`, `grid`, `snr`
 - `context`: `my_call`, `my_grid`, `protocol`, `snr`, `distance_km`, `dxcc`, `is_new_call`, `is_new_grid`, `is_new_dxcc`, `worked_before`
 
-The script runs with the system `lua`; errors or timeouts fall back to the built-in score. Comments may be UTF-8, including Chinese. Example: [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
+The script runs with the system `lua`; errors or timeouts skip that candidate. Example: [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
+
+## Headless and diagnostics
+
+- `--headless`: full unattended mode without the TUI, running the QSO state machine, Lua replies, logs and LoTW; decodes go to stdout, status to stderr; `daemon.jsonl` and `daemon.status` are written under `logging.run_log_dir`.
+- `--check`: validates config, rigctld connectivity, audio devices, log directories and Lua syntax without transmitting.
+- `--debug-script`: include a stack trace when the script fails.
+- `--test-script <candidate.json>`: evaluate `score()` offline and print `script_score` without radio or transmit.
+- Audio devices reconnect automatically; with `--headless` or `--no-tui`, DT drifting beyond ±0.5 s for 3 consecutive slots logs a stderr warning, and beyond ±1 s disables TX.
+- Only one instance may run per host (lock file).
+
+Example `candidate.json`:
+
+```json
+{"candidate":{"call":"JA1ABC","grid":"PM95","snr":-5},
+ "context":{"my_call":"BH8GUQ","my_grid":"OM89","protocol":"FT8","is_new_grid":true}}
+```
 
 ## Terminal and offline modes
 
 - `./xtws-tui`: open the TUI.
-- `./xtws-tui --no-tui`: print decoded messages to stdout.
+- `./xtws-tui --no-tui`: print only decoded messages to stdout.
+- `./xtws-tui --headless`: full unattended QSO daemon.
 - `./xtws-tui --wav <file>`: decode a 12 kHz 16-bit WAV offline.
 - The TUI supports 60×24 and larger, adapts its layout to the width, and supports `NO_COLOR` plus 16/256-color fallback.
 
