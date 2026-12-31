@@ -2,25 +2,23 @@
 
 English | [中文](README.zh.md)
 
-An FT8 operating tool for the terminal: rig control through rigctld, audio through ALSA or PulseAudio.
+An FT8/FT4 terminal transceiver: rig control over rigctld, audio through PulseAudio or ALSA, automatic reply with Lua scoring, LoTW upload, ADIF logs and a keyboard-driven TUI.
 
 ## Why it exists
 
-WSJT-X needs a graphical desktop. Running FT8 over SSH, on a server, or on a headless box otherwise means setting up VNC or X forwarding. XTWS-TUI decodes, transmits, edits config, and browses logs directly in the terminal.
+WSJT-X needs a graphical desktop. XTWS-TUI decodes, transmits, edits config and browses logs in a terminal, including over SSH.
 
 ## Install
 
 Requirements:
 
 - Rust >= 1.85 (2024 edition)
-- `pkg-config`
-- ALSA and PulseAudio development libraries
-- Hamlib's `rigctld`
-
-Debian / Ubuntu:
+- `pkg-config`, ALSA and PulseAudio development libraries
+- Hamlib `rigctld`
+- Optional: Lua 5.4 in `PATH` for reply scripts, `tqsl` + `curl` for LoTW
 
 ```bash
-$ sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib
+$ sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib lua5.4
 $ cargo build --release
 ```
 
@@ -28,59 +26,74 @@ $ cargo build --release
 
 ```bash
 $ cp config/config.toml.example config/config.toml
-$ $EDITOR config/config.toml    # at least set station.callsign and station.grid
+$ $EDITOR config/config.toml    # set station.callsign and station.grid
 $ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
 $ ./target/release/xtws-tui
 ```
 
-`F1` opens the dashboard, `F2` edits and saves config, `F3` browses logs. On the dashboard: `Tab` switches focus, `Enter` replies to the selected station, `c` toggles CQ, `a` toggles automatic mode, `+` / `-` tunes, `f` enters a frequency in kHz, `m` cycles mode, `q` quits.
+Keys:
 
-The runtime configuration file is `config/config.toml`; for development you can also use `cargo run --release`.
+- `F1` dashboard · `F2` settings · `F3` logs
+- `Tab` focus RX → TX → Radio → QSO · arrows move/select
+- `Enter` reply to selected RX row, or send selected TX slot
+- `c` CQ · `a` auto operator · `k` AutoCQ · `o` TX parity
+- `+` / `-` tune step · `f` frequency in MHz · `m` rig mode
+- `t` TX enable · `PgUp` / `PgDn` power · `q` quit
+- F2 changes save immediately to `config/config.toml`
+- `Esc` clears input · `Ctrl+C` restores the terminal and exits
 
 ## Configuration
 
-All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys (defaults from that template):
+All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys:
 
 | Name | Default | Description |
 |---|---|---|
-| `station.callsign` | `N0CALL` | Callsign used for TX and logging |
-| `station.grid` | `FN31` | Maidenhead grid |
-| `station.iaru_region` | `3` | IARU region (1 Europe/Africa, 2 Americas, 3 Asia-Pacific) |
-| `radio.network_host` | `127.0.0.1` | rigctld host |
-| `radio.network_port` | `4532` | rigctld port |
-| `radio.ptt_method` | `CAT` | `CAT` keys PTT through rigctld, `VOX` leaves it alone |
-| `radio.mode` | `Data/Pkt` | Radio mode for data (`Data/Pkt` / `USB` / `LSB` / `None`) |
-| `radio.reconnect_delay_ms` | `2000` | rigctld reconnect delay in milliseconds |
-| `frequency.protocol` | `FT8` | Digital mode; FT8 is the implemented one |
-| `frequency.dial_mhz` | `21.074` | Dial frequency in MHz, written on startup and reconnect |
+| `station.callsign` / `station.grid` | `N0CALL` / `FN31` | Station identity for TX, scoring and logs |
+| `radio.network_host` / `radio.network_port` | `127.0.0.1` / `4532` | rigctld address |
+| `radio.ptt_method` | `CAT` | `CAT` keys PTT via rigctld, `VOX` leaves PTT alone |
+| `radio.mode` | `Data/Pkt` | Rig mode used for data (`Data/Pkt` / `USB` / `LSB` / `None`) |
+| `radio.poll_interval_ms` | `1000` | Rig status poll interval |
+| `frequency.protocol` | `FT8` | `FT8` or `FT4` |
+| `frequency.dial_mhz` | `21.074` | Dial frequency in MHz |
 | `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
-| `audio.soundcard_input` | unset | Input device name, system default when empty |
-| `audio.soundcard_output` | unset | Output device name, system default when empty |
-| `decode.low_freq_hz` / `decode.high_freq_hz` | `100.0` / `3000.0` | Decode passband edges in Hz |
-| `tx.tx_offset_hz` | `1500.0` | TX audio offset inside the passband in Hz |
-| `behavior.auto_operator` | `false` | Pick the best CQ candidate and reply automatically |
-| `behavior.cq_slot` | `0` | CQ slot parity (0 even, 1 odd) |
+| `audio.soundcard_input` / `_output` | unset | Device name; system default when empty |
+| `tx.sample_rate` | `12000` | TX sample rate; decoding always uses 12 kHz |
+| `tx.tx_offset_hz` | `1500.0` | TX audio offset in Hz |
+| `tx.power_percent` | `66` | Default TX power percentage (0–100) |
+| `tx.ft8_start_delay_seconds` / `ft4_...` | `0.5` | Silence before the frame starts |
+| `behavior.auto_operator` | `false` | Automatically pick and reply to the best CQ |
+| `behavior.cq_slot` | `0` | CQ parity (0 even, 1 odd) |
+| `behavior.max_retries` | `5` | Retries per QSO step |
 | `auto_reply.min_score` | `1.0` | Minimum score before replying |
-| `auto_reply.rules[].id` | — | Scoring rules: `new_dxcc`, `new_grid`, `new_call`, `worked_before`, `positive_snr`, each with `enabled` and `weight` |
-| `logging.run_log_dir` | `logs/run` | Runtime log directory |
-| `logging.adif_log_dir` | `logs/qso` | ADIF log directory |
-| `ui.left_percent` | `55` | Dashboard RX pane width percent (30–75) |
+| `auto_reply.script_enabled` / `script_path` | `false` / `""` | Lua scoring hook |
+| `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | Log directories |
+| `ui.left_percent` | `66` | RX pane width percentage (52–80) |
+| `ui.color_new_grid` / `color_new_dxcc` | `purple` / `red` | Tag colors (names or `#RRGGBB`) |
+| `lotw.enabled` | `false` | Enable LoTW signing and upload |
 
-Automatic reply scores CQ candidates by rule weights; candidate scores and matched rules are written to the runtime log, filterable in `F3`.
+## Operating flow
+
+- RX decoded rows appear in Band Activity. Time separators are not selectable and show slot info on the left with UTC right-aligned.
+- TX slots follow WSJT-X order: TX1 reply with grid, TX2 report, TX3 R-report, TX4 RR73, TX5 73, TX6 CQ. Slots fill from the active QSO and the current slot is marked `← current`.
+- Replying to a station heard on an odd slot transmits on an even slot, and vice versa.
+- Selecting a TX slot is temporary: it returns to the QSO's active slot at the next slot boundary or after sending. A manual TX requested early in a slot runs immediately if a full frame still fits, otherwise it is dropped with a "too late" status.
+- Manual reply, manual TX or manual CQ turns the automatic operator off. Auto reply only runs when the auto operator is on and the QSO is idle.
+- FT4 uses 7.5-second slots; times, ADIF and UI separators all follow the active protocol.
+- QSO completion writes ADIF, `worked_calls` / `worked_grids` and optionally triggers LoTW.
+
+## LoTW
+
+Set `lotw.enabled = true` with `username`, `password`, `station_location` and `tqsl_path`. TQSL must have a certificate and station location configured. In F3, `u` signs and uploads the selected day file and `d` downloads confirmations; `auto_upload` / `auto_download` run in the background after each QSO, serialized to avoid concurrent writes. Upload responses must contain `.UPL. accepted`, and downloads must be valid ADIF rather than an HTML page.
 
 ## Lua reply script
 
-Advanced scoring can be written in Lua. Hard filters and built-in rules still apply; the number returned by the script is added to the built-in score.
-
-Configuration (`config/config.toml`):
+The optional script defines `score(candidate, context)` and returns a number added to the built-in score:
 
 ```toml
 [auto_reply]
 script_enabled = true
 script_path = "config/auto_reply.lua"
 ```
-
-The script defines `score(candidate, context)`, called once for each decoded CQ candidate, and returns a number (positive adds weight, negative subtracts):
 
 ```lua
 function score(candidate, context)
@@ -93,53 +106,27 @@ function score(candidate, context)
 end
 ```
 
-`candidate` fields:
+`candidate`: `call`, `grid`, `snr`.
 
-| Field | Type | Description |
-|---|---|---|
-| `call` | string | Received callsign |
-| `grid` | string | Received grid locator (may be empty) |
-| `snr` | number | Signal report in dB |
+`context`: `my_call`, `my_grid`, `protocol`, `snr`, `distance_km` (nil if grid invalid), `dxcc` (nil if unknown), `is_new_call`, `is_new_grid`, `is_new_dxcc`, `worked_before`.
 
-`context` fields:
-
-| Field | Type | Description |
-|---|---|---|
-| `my_call` | string | Your callsign |
-| `my_grid` | string | Your grid locator |
-| `protocol` | string | `FT8` or `FT4` |
-| `snr` | number | Signal report in dB (same as `candidate.snr`) |
-| `distance_km` | number or nil | Great-circle distance between grids; nil when a grid is invalid |
-| `dxcc` | string or nil | DXCC entity name |
-| `is_new_call` | boolean | Callsign not worked yet |
-| `is_new_grid` | boolean | Grid not worked yet |
-| `is_new_dxcc` | boolean | DXCC entity not worked yet |
-| `worked_before` | boolean | Callsign already worked |
-
-Runtime and safety limits:
-
-- Requires a `lua` command (Lua 5.4) in PATH: `nix profile install nixpkgs#lua` on NixOS, `sudo apt install lua5.4` on Debian/Ubuntu
-- The script is loaded once at startup and only called when automatic reply is on and the slot has CQ candidates; it does not block RX or TX
-- Each candidate has a Lua instruction budget (about 100k VM instructions) and the per-slot batch run is capped at 800ms. Timeouts or runtime errors are killed and logged; that candidate keeps its built-in score so the QSO flow is not stalled
-- Missing or syntactically invalid script disables the script and logs the error; built-in rules keep working
-- With `script_enabled = false` the script is never loaded
-
-See [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
+The script runs in a separate `lua` process once per slot batch. Each candidate has an instruction budget and the batch has an 800 ms timeout; errors or timeouts are logged and that candidate keeps its built-in score. Comments can be written in UTF-8, including Chinese. See [`config/auto_reply.lua.example`](config/auto_reply.lua.example).
 
 ## Terminal UI
 
-- `./xtws-tui` starts the TUI; `./xtws-tui --no-tui` (or piping stdout) prints one decoded line per message to stdout and diagnostics to stderr.
-- Minimum supported size is 60x24; below 80 columns the dashboard falls back to a single column, 80-99 shows a compact split, and 100+ shows the full RX/TX/QSO/Radio layout.
-- `NO_COLOR=1` disables color while keeping layout, bold and reverse-video selection. RGB colors are mapped to 16/256-color palettes when the terminal does not advertise truecolor.
-- Selection uses the `❯` pointer, the currently active TX slot is marked `← current`, switches show `enabled`/`disabled`, and empty lists show a short hint instead of a blank pane.
-- `q` is ignored while a text field is focused; Ctrl+C restores the terminal and exits.
+- `./xtws-tui` opens the TUI; `./xtws-tui --no-tui` (or piped stdout) prints one decoded line per message to stdout and diagnostics to stderr.
+- Minimum size is 60x24; below 80 columns the dashboard is single-column, 80–99 is a compact split, 100+ shows the full RX/TX/QSO/Radio layout.
+- `NO_COLOR=1` removes color while keeping layout, bold and reverse-video selection; RGB colors fall back to 16/256-color palettes.
+- Selected rows use `❯`, the active TX slot uses `← current`, boolean settings show `enabled`/`disabled`, and empty views show a short hint.
+- `q` is ignored while typing in an input field.
 
 ## FAQ
 
-- **Header shows `RIG --`**: rigctld is not running, or `radio.network_host` / `radio.network_port` is wrong. Check `rigctld -t 4532`; the background worker reconnects automatically.
-- **Frequency keeps jumping back**: startup and every reconnect write `frequency.dial_mhz` and `radio.mode` to the radio. To tune at runtime use `+` / `-` or `f` on the dashboard.
-- **No audio / device fails to open**: without PulseAudio set `audio.backend` to `alsa` and put device names from `aplay -l` / `arecord -l` into `audio.soundcard_input` / `audio.soundcard_output`.
-- **Does FT4 work?**: No, only FT8 encode/decode is implemented.
+- **`RIG --` in the header**: rigctld is not running or the address is wrong; the worker reconnects automatically.
+- **No audio / device fails to open**: set `audio.backend = "alsa"` and put `aplay -l` / `arecord -l` names into `audio.soundcard_input` / `_output`.
+- **Decode rate is poor on a noisy input**: lower the input gain or select a cleaner device; the program applies a light high-pass and peak normalization but cannot restore clipped audio.
+- **FT4 does not decode**: check `frequency.protocol = "FT4"`; FT4 and FT8 decoders are separate.
+- **Lua disabled at startup**: install Lua 5.4 (`lua` in `PATH`) and verify `script_path` points to an existing file.
 
 ## License
 
