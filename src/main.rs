@@ -217,6 +217,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         if let Ok(mut ui_guard) = state.lock() {
                             ui_guard.auto_last_decision =
                                 Some(auto_reply::format_decision(selected));
+                            ui_guard.dx_call = Some(selected.candidate.call.clone());
                         }
                         qso.start_manual_qso(
                             selected.candidate.call.clone(),

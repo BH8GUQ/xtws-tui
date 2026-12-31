@@ -1,7 +1,7 @@
-//! Dashboard screen: RX feed, QSO/TX, rig control and auto-reply panels.
+//! Dashboard: Band Activity, DX/TX message slots, rig control and auto reply.
 
 use super::feed::ColorKey;
-use super::{Focus, UiState, panel};
+use super::{Focus, UiState, begin_frequency_input, cycle_rig_mode, panel};
 use crate::config::UiConfig;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -10,8 +10,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 const TAG_COLUMN_WIDTH: usize = 10;
+const TX_SLOT_COUNT: usize = 6;
+const TX_ROWS_HEIGHT: u16 = 6;
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
+    state.hit_rects = super::HitRects::default();
     let left_percent = ui_config.left_percent.clamp(30, 75);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
@@ -24,9 +27,9 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(5),
+            Constraint::Length(12),
             Constraint::Length(8),
-            Constraint::Min(4),
+            Constraint::Min(3),
         ])
         .split(columns[1]);
     draw_tx(frame, right_rows[0], state);
@@ -35,9 +38,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
+    let focused = state.focus == Focus::Left;
+    let title = format!(
+        "{} Band Activity   {} lines",
+        if focused { "▶" } else { " " },
+        state.left_lines.len()
+    );
     let block = panel(
-        &format!("RX FEED  {} lines", state.left_lines.len()),
-        if state.focus == Focus::Left {
+        &title,
+        if focused {
             Color::Cyan
         } else {
             Color::DarkGray
@@ -58,7 +67,7 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
         .skip(state.left_scroll)
         .take(visible)
         .map(|(index, line)| {
-            let selected = index == state.left_cursor && state.focus == Focus::Left;
+            let selected = index == state.left_cursor && focused;
             let color = line
                 .tag
                 .as_ref()
@@ -69,119 +78,219 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
                 .as_ref()
                 .map(|tag| format!(" {:^width$} ", tag.label, width = TAG_COLUMN_WIDTH - 2))
                 .unwrap_or_else(|| " ".repeat(TAG_COLUMN_WIDTH));
-            let mut style = Style::default().fg(color);
-            if selected {
-                style = style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-            }
+            let style = if selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(color)
+            };
+            let tag_style = if selected {
+                style
+            } else {
+                Style::default().fg(color).add_modifier(Modifier::BOLD)
+            };
             Line::from(vec![
-                Span::styled(
-                    tag_text,
-                    style.fg(color).bg(if selected {
-                        Color::DarkGray
-                    } else {
-                        Color::Reset
-                    }),
-                ),
+                Span::styled(tag_text, tag_style),
                 Span::styled(format!(" {}", line.text), style),
             ])
         })
         .collect();
+    state.hit_rects.rx_list = inner;
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_tx(frame: &mut Frame, area: Rect, state: &UiState) {
-    let block = panel("TX / QSO", Color::Yellow);
-    let inner = block.inner(area);
-    let visible = inner.height as usize;
-    let start = state.right_lines.len().saturating_sub(visible);
-    let mut lines: Vec<Line> = state
-        .right_lines
-        .iter()
-        .skip(start)
-        .map(|line| {
-            let color = line
-                .tag
-                .as_ref()
-                .map(|tag| match tag.color_key {
-                    ColorKey::RxToMe => Color::Cyan,
-                    ColorKey::Working => Color::Yellow,
-                    _ => Color::White,
-                })
-                .unwrap_or(Color::White);
-            Line::from(Span::styled(line.text.clone(), Style::default().fg(color)))
-        })
-        .collect();
-    if state.pending_cq {
-        lines.push(Line::from(Span::styled(
-            "CQ transmit enabled",
-            Style::default().fg(Color::Green),
-        )));
+/// Builds the six standard FT8 message slots shown in the TX pane.
+pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
+    let my_call = &state.my_call;
+    let my_grid = &state.my_grid;
+    let mut messages = vec![(String::from("TX1"), format!("CQ {my_call} {my_grid}"))];
+    match &state.dx_call {
+        Some(call) => {
+            messages.push((String::from("TX2"), format!("{call} {my_call} {my_grid}")));
+            messages.push((String::from("TX3"), format!("{call} {my_call} -10")));
+            messages.push((String::from("TX4"), format!("{call} {my_call} R-10")));
+            messages.push((String::from("TX5"), format!("{call} {my_call} 73")));
+            messages.push((String::from("TX6"), format!("{call} {my_call} RR73")));
+        }
+        None => {
+            for index in 2..=TX_SLOT_COUNT {
+                messages.push((format!("TX{index}"), format!("<call> {my_call} ...")));
+            }
+        }
     }
-    if let Some((call, _)) = &state.pending {
-        lines.push(Line::from(Span::styled(
-            format!("queued reply: {call}"),
-            Style::default().fg(Color::Magenta),
-        )));
-    }
-    frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
+    messages
 }
 
-fn draw_rig(frame: &mut Frame, area: Rect, state: &UiState) {
-    let color = if state.rig.connected {
-        Color::Green
+fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
+    let focused = state.focus == Focus::Right;
+    let title = if focused {
+        "▶ DX Call / TX Messages"
     } else {
-        Color::Red
+        "  DX Call / TX Messages"
     };
-    let block = panel("RIG CONTROL", color);
+    let block = panel(
+        title,
+        if focused {
+            Color::Yellow
+        } else {
+            Color::DarkGray
+        },
+    );
+    let inner = block.inner(area);
+    let dx_call = state.dx_call.clone().unwrap_or_else(|| "----".to_string());
+    let header = Line::from(vec![
+        Span::styled(" DX Call: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("{:<10}", dx_call),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" My Grid: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("{} {}", state.my_call, state.my_grid),
+            Style::default().fg(Color::Cyan),
+        ),
+    ]);
+    let sub_header = Line::from(vec![
+        Span::styled(" Active slot: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("TX{}", state.tx_slot + 1),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "   (↑↓ / click to select)",
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]);
+    let mut lines = vec![header, sub_header];
+    let messages = tx_slot_messages(state);
+    for (index, (label, message)) in messages.iter().enumerate() {
+        let selected = index == state.tx_slot;
+        let style = if selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else if state.dx_call.is_some() || index == 0 {
+            Style::default().fg(Color::White)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {label}  "),
+                style.fg(if selected { Color::Black } else { Color::Cyan }),
+            ),
+            Span::styled(format!("{message:<34}"), style),
+        ]));
+    }
+    if inner.height as usize > lines.len()
+        && let Some(last_tx) = state
+            .right_lines
+            .iter()
+            .rev()
+            .find(|line| line.text.contains(" TX "))
+    {
+        lines.push(Line::from(Span::styled(
+            format!(" last tx: {}", last_tx.text),
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    let list_y = inner.y + 2;
+    state.hit_rects.tx_list = Rect {
+        x: inner.x,
+        y: list_y,
+        width: inner.width,
+        height: TX_ROWS_HEIGHT.min(inner.height.saturating_sub(2)),
+    };
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
+    let connected = state.rig.connected;
+    let block = panel(
+        "Radio / Frequency",
+        if connected { Color::Green } else { Color::Red },
+    );
     let inner = block.inner(area);
     let frequency = match (&state.rig.input, state.rig.frequency_hz) {
-        (Some(buffer), _) => format!("{} kHz", buffer),
-        (None, Some(hz)) => format!("{:.3} kHz / {:.6} MHz", hz as f64 / 1000.0, hz as f64 / 1e6),
-        (None, None) => "-- idle --".into(),
+        (Some(buffer), _) => format!("{buffer} MHz_"),
+        (None, Some(hz)) => format!("{:.4} MHz", hz as f64 / 1e6),
+        (None, None) => "--.---- MHz".into(),
     };
     let mode = state.rig.mode.clone().unwrap_or_else(|| "--".into());
-    let connection = if state.rig.connected {
+    let connection = if connected {
         "connected"
     } else {
         "disconnected"
     };
     let error = state.rig.last_error.clone().unwrap_or_default();
     let lines = vec![
-        Line::from(Span::styled(
-            format!(" {frequency}"),
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!(
-            " mode {:<8} step {:<5}Hz  {}",
-            mode,
-            state.rig.step_hz(),
-            state.rig.endpoint
-        )),
         Line::from(vec![
-            Span::styled(format!(" {connection}"), Style::default().fg(color)),
-            Span::raw(if error.is_empty() {
-                String::new()
-            } else {
-                format!("  {}", error)
-            }),
+            Span::styled(" Frequency: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{frequency:<14}"),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" f / click ", Style::default().fg(Color::DarkGray)),
+        ]),
+        Line::from(vec![
+            Span::styled(" Mode: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{mode:<10}"),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " Step: {:.3} kHz  (m / click) ",
+                    state.rig.step_hz() as f64 / 1000.0
+                ),
+                Style::default().fg(Color::Gray),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!(" {connection}  {} ", state.rig.endpoint),
+                Style::default().fg(if connected { Color::Green } else { Color::Red }),
+            ),
+            Span::styled(error, Style::default().fg(Color::Red)),
         ]),
         Line::from(Span::styled(
-            " +/- tune  s step  f input kHz  m mode",
+            " +/- tune   s step   f MHz   m mode",
             Style::default().fg(Color::DarkGray),
         )),
     ];
+    state.hit_rects.rig_freq = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    state.hit_rects.rig_mode = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: 1,
+    };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_auto(frame: &mut Frame, area: Rect, state: &UiState) {
+fn draw_auto(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let block = panel(
         &format!(
-            "AUTO REPLY  {}",
+            "Auto Reply  {}",
             if state.auto_enabled { "ACTIVE" } else { "IDLE" }
         ),
         if state.auto_enabled {
@@ -193,9 +302,9 @@ fn draw_auto(frame: &mut Frame, area: Rect, state: &UiState) {
     let inner = block.inner(area);
     let mut lines = vec![Line::from(Span::styled(
         if state.auto_enabled {
-            " scoring candidates & replying"
+            " scoring CQ candidates and replying (a / click toggles)"
         } else {
-            " manual mode (press a to enable)"
+            " manual mode (a / click enables)"
         },
         Style::default().fg(if state.auto_enabled {
             Color::Magenta
@@ -209,8 +318,54 @@ fn draw_auto(frame: &mut Frame, area: Rect, state: &UiState) {
             Style::default().fg(Color::White),
         )));
     }
+    state.hit_rects.auto_panel = inner;
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// Handles a left click on the dashboard using rectangles recorded during drawing.
+pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
+    let hits = state.hit_rects;
+    if in_rect(hits.rx_list, column, row) {
+        let offset = (row - hits.rx_list.y) as usize;
+        let index = (state.left_scroll + offset).min(state.left_lines.len().saturating_sub(1));
+        if !state.left_lines.is_empty() {
+            state.left_cursor = index;
+        }
+        state.focus = Focus::Left;
+        return;
+    }
+    if in_rect(hits.tx_list, column, row) {
+        let slot = ((row - hits.tx_list.y) as usize).min(TX_SLOT_COUNT - 1);
+        state.tx_slot = slot;
+        state.focus = Focus::Right;
+        state.status_message = Some(format!("TX{} selected", slot + 1));
+        return;
+    }
+    if in_rect(hits.rig_freq, column, row) {
+        begin_frequency_input(state);
+        return;
+    }
+    if in_rect(hits.rig_mode, column, row) {
+        cycle_rig_mode(state);
+        return;
+    }
+    if in_rect(hits.auto_panel, column, row) {
+        state.auto_enabled = !state.auto_enabled;
+        state.status_message = Some(format!(
+            "auto operator {}",
+            if state.auto_enabled { "on" } else { "off" }
+        ));
+    }
+}
+
+fn in_rect(rect: Rect, column: u16, row: u16) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && column >= rect.x
+        && column < rect.x + rect.width
+        && row >= rect.y
+        && row < rect.y + rect.height
 }
 
 pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
@@ -249,6 +404,20 @@ fn parse_color(text: &str) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tx_slots_follow_dx_call() {
+        let config = crate::config::Config::default();
+        let mut state = UiState::new("BH8GUQ".into(), &config, "config.toml".into());
+        state.my_grid = "OM89".into();
+        let idle = tx_slot_messages(&state);
+        assert_eq!(idle.len(), 6);
+        assert!(idle[0].1.starts_with("CQ BH8GUQ"));
+        state.dx_call = Some("JA1ABC".into());
+        let active = tx_slot_messages(&state);
+        assert_eq!(active[1].1, "JA1ABC BH8GUQ OM89");
+        assert!(active[5].1.ends_with("RR73"));
+    }
 
     #[test]
     fn parses_hex_and_named_colors() {

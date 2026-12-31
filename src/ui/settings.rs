@@ -175,7 +175,7 @@ impl SettingsState {
         self.fields().get(self.field).copied()
     }
 
-    fn move_field(&mut self, delta: i64) {
+    pub fn move_field(&mut self, delta: i64) {
         let count = self.fields().len() as i64;
         if count == 0 {
             return;
@@ -189,6 +189,21 @@ impl SettingsState {
             ((self.category as i64 + delta).rem_euclid(CATEGORIES.len() as i64)) as usize;
         self.field = 0;
         self.editing = None;
+    }
+
+    pub fn select_category_index(&mut self, index: usize) {
+        if index < CATEGORIES.len() {
+            self.category = index;
+            self.field = 0;
+            self.editing = None;
+        }
+    }
+
+    pub fn select_field_index(&mut self, index: usize) {
+        if index < self.fields().len() {
+            self.field = index;
+            self.editing = None;
+        }
     }
 }
 
@@ -649,18 +664,19 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _ui_config: &UiC
     draw_fields(frame, columns[1], state);
 }
 
-fn draw_categories(frame: &mut Frame, area: Rect, state: &UiState) {
+fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let block = panel("SECTIONS", Color::Cyan);
     let inner = block.inner(area);
+    let start = state
+        .settings
+        .category
+        .saturating_sub((inner.height as usize).saturating_sub(1) / 2);
+    state.hit_rects.settings_categories = inner;
+    state.hit_rects.settings_categories_start = start;
     let lines: Vec<Line> = CATEGORIES
         .iter()
         .enumerate()
-        .skip(
-            state
-                .settings
-                .category
-                .saturating_sub((inner.height as usize).saturating_sub(1) / 2),
-        )
+        .skip(start)
         .take(inner.height as usize)
         .map(|(index, name)| {
             if index == state.settings.category {
@@ -680,7 +696,7 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &UiState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_fields(frame: &mut Frame, area: Rect, state: &UiState) {
+fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let title = format!(
         "{}  (dirty: {})",
         CATEGORIES[state.settings.category], state.settings.dirty
@@ -690,6 +706,8 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &UiState) {
     let fields = state.settings.fields();
     let visible = inner.height as usize;
     let start = state.settings.field.saturating_sub(visible / 2);
+    state.hit_rects.settings_fields = inner;
+    state.hit_rects.settings_fields_start = start;
     let lines: Vec<Line> = fields
         .iter()
         .enumerate()
@@ -714,6 +732,30 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &UiState) {
         .collect();
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Handles a left click on the settings screen.
+pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
+    let hits = state.hit_rects;
+    if hits.settings_categories.width > 0
+        && column >= hits.settings_categories.x
+        && column < hits.settings_categories.x + hits.settings_categories.width
+        && row >= hits.settings_categories.y
+        && row < hits.settings_categories.y + hits.settings_categories.height
+    {
+        let clicked = hits.settings_categories_start + (row - hits.settings_categories.y) as usize;
+        state.settings.select_category_index(clicked);
+        return;
+    }
+    if hits.settings_fields.width > 0
+        && column >= hits.settings_fields.x
+        && column < hits.settings_fields.x + hits.settings_fields.width
+        && row >= hits.settings_fields.y
+        && row < hits.settings_fields.y + hits.settings_fields.height
+    {
+        let clicked = hits.settings_fields_start + (row - hits.settings_fields.y) as usize;
+        state.settings.select_field_index(clicked);
+    }
 }
 
 #[cfg(test)]
