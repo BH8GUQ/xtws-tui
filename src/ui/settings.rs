@@ -664,6 +664,44 @@ pub fn value(config: &Config, field: Field) -> String {
     }
 }
 
+fn cycle_color(current: &str, options: &[&str], direction: i64) -> String {
+    let current = current.trim();
+    let position = options
+        .iter()
+        .position(|option| option.eq_ignore_ascii_case(current));
+    let next = match position {
+        Some(index) => (index as i64 + direction).rem_euclid(options.len() as i64) as usize,
+        None if direction >= 0 => 0,
+        None => options.len() - 1,
+    };
+    options[next].to_string()
+}
+
+fn is_color_field(field: Field) -> bool {
+    matches!(
+        field,
+        Field::ColorNewCall
+            | Field::ColorNewGrid
+            | Field::ColorNewDxcc
+            | Field::ColorWorking
+            | Field::ColorWorked
+    )
+}
+
+fn contrast_color(color: Color) -> Color {
+    let luminance = match color {
+        Color::Rgb(r, g, b) => 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32,
+        Color::Black | Color::DarkGray | Color::Blue | Color::Magenta => 0.0,
+        Color::Red => 110.0,
+        _ => 220.0,
+    };
+    if luminance < 120.0 {
+        Color::White
+    } else {
+        Color::Black
+    }
+}
+
 fn cycle(current: &str, options: &[&str]) -> String {
     let current = current.trim();
     match options
@@ -676,7 +714,46 @@ fn cycle(current: &str, options: &[&str]) -> String {
 }
 
 fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
+    const COLOR_CHOICES: [&str; 17] = [
+        "green",
+        "cyan",
+        "yellow",
+        "red",
+        "magenta",
+        "blue",
+        "orange",
+        "purple",
+        "gray",
+        "darkgray",
+        "lightred",
+        "lightgreen",
+        "lightyellow",
+        "lightblue",
+        "lightmagenta",
+        "lightcyan",
+        "white",
+    ];
     match field {
+        Field::ColorNewCall => {
+            config.ui.color_new_call =
+                cycle_color(&config.ui.color_new_call, &COLOR_CHOICES, direction)
+        }
+        Field::ColorNewGrid => {
+            config.ui.color_new_grid =
+                cycle_color(&config.ui.color_new_grid, &COLOR_CHOICES, direction)
+        }
+        Field::ColorNewDxcc => {
+            config.ui.color_new_dxcc =
+                cycle_color(&config.ui.color_new_dxcc, &COLOR_CHOICES, direction)
+        }
+        Field::ColorWorking => {
+            config.ui.color_working =
+                cycle_color(&config.ui.color_working, &COLOR_CHOICES, direction)
+        }
+        Field::ColorWorked => {
+            config.ui.color_worked = cycle_color(&config.ui.color_worked, &COLOR_CHOICES, direction)
+        }
+
         Field::IaruRegion => {
             config.station.iaru_region =
                 ((config.station.iaru_region as i64 - 1 + direction).rem_euclid(3) + 1) as u8;
@@ -1043,14 +1120,40 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
             };
             let label_text = label_with_config(&state.settings.config, *field, zh);
             let pad = 24usize.saturating_sub(display_width(&label_text));
-            let text = format!(" {label_text}{} {}", " ".repeat(pad), shown);
-            if selected {
-                Line::from(Span::styled(
-                    text,
-                    Style::default().fg(Color::Black).bg(Color::Yellow),
-                ))
+            let prefix = format!(" {label_text}{} ", " ".repeat(pad));
+            if is_color_field(*field) {
+                let preview = super::dashboard::parse_color(&shown);
+                let swatch = format!(" {shown:<12} ");
+                let mut spans = vec![Span::styled(
+                    prefix,
+                    if selected {
+                        Style::default().fg(Color::Black).bg(Color::Yellow)
+                    } else {
+                        Style::default()
+                    },
+                )];
+                spans.push(Span::styled(
+                    swatch,
+                    Style::default()
+                        .fg(contrast_color(preview))
+                        .bg(preview)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    "  ←→ cycle",
+                    Style::default().fg(Color::DarkGray),
+                ));
+                Line::from(spans)
             } else {
-                Line::from(text)
+                let text = format!("{prefix}{shown}");
+                if selected {
+                    Line::from(Span::styled(
+                        text,
+                        Style::default().fg(Color::Black).bg(Color::Yellow),
+                    ))
+                } else {
+                    Line::from(text)
+                }
             }
         })
         .collect();
@@ -1098,6 +1201,22 @@ mod tests {
         let before = config.radio.mode.clone();
         assert!(adjust(&mut config, Field::RadioMode, 1));
         assert_ne!(config.radio.mode, before);
+    }
+
+    #[test]
+    fn color_fields_cycle_and_preserve_valid_colors() {
+        let mut config = Config::default();
+        config.station.callsign = "BH8GUQ".into();
+        config.station.grid = "OM89".into();
+        let before = config.ui.color_new_grid.clone();
+        assert!(adjust(&mut config, Field::ColorNewGrid, 1));
+        assert_ne!(config.ui.color_new_grid, before);
+        assert!(adjust(&mut config, Field::ColorNewGrid, -1));
+        assert_eq!(config.ui.color_new_grid, before);
+        for _ in 0..20 {
+            assert!(adjust(&mut config, Field::ColorNewDxcc, 1));
+            assert!(config.validate().is_ok());
+        }
     }
 
     #[test]

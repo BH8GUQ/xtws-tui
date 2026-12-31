@@ -89,8 +89,17 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
             } else {
                 Style::default().fg(color)
             };
+            let badge = matches!(
+                line.tag.as_ref().map(|tag| tag.color_key),
+                Some(ColorKey::NewGrid | ColorKey::NewDxcc)
+            );
             let tag_style = if selected {
                 style
+            } else if badge {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
             };
@@ -311,7 +320,7 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     ];
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(20), Constraint::Length(7)])
+        .constraints([Constraint::Min(20), Constraint::Length(9)])
         .split(inner);
     let power_lines = vertical_power_lines(inner.height, state.tx_power_percent, zh);
     state.hit_rects.rig_freq = Rect {
@@ -357,9 +366,9 @@ fn vertical_power_lines(height: u16, percent: u8, zh: bool) -> Vec<Line<'static>
     for row in 0..rows {
         let is_filled = rows.saturating_sub(row) <= filled;
         let ch = if is_filled {
-            "  ██  "
+            "   ██    "
         } else {
-            "  ░░  "
+            "   ░░    "
         };
         let style = if is_filled {
             Style::default().fg(color).add_modifier(Modifier::BOLD)
@@ -587,7 +596,7 @@ pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
     parse_color(text)
 }
 
-fn parse_color(text: &str) -> Color {
+pub(super) fn parse_color(text: &str) -> Color {
     let trimmed = text.trim();
     let hex = trimmed.trim_start_matches('#');
     if hex.len() == 6

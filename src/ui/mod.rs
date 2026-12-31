@@ -790,18 +790,20 @@ fn draw(
     }
     state.mouse_enabled = true;
     state.hit_rects = HitRects::default();
+    let toolbar = build_toolbar_lines(state, area.width);
+    let toolbar_height = toolbar.len().clamp(1, 3) as u16;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(toolbar_height),
             Constraint::Min(3),
             Constraint::Length(3),
             Constraint::Length(1),
         ])
         .split(area);
     draw_header(frame, chunks[0], state, feed, config);
-    draw_toolbar(frame, chunks[1], state);
+    draw_toolbar(frame, chunks[1], toolbar);
     match state.screen {
         Screen::Dashboard => dashboard::draw(frame, chunks[2], state, ui_config),
         Screen::Settings => settings::draw(frame, chunks[2], state, ui_config),
@@ -862,7 +864,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     frame.render_widget(Paragraph::new(line), inner);
 }
 
-fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
+fn build_toolbar_lines(state: &UiState, width: u16) -> Vec<Line<'static>> {
     let zh = state.settings.config.ui.is_chinese();
     let nav = [
         (t(zh, "F1 Dashboard", "F1 仪表盘"), Screen::Dashboard),
@@ -887,7 +889,7 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         Screen::Dashboard => vec![
             t(zh, "Tab Pane", "Tab 切栏"),
             t(zh, "←→ RX/TX", "←→ 收/发"),
-            t(zh, "Enter Reply", "Enter 回复"),
+            t(zh, "Enter Reply/Send", "Enter 回复/发射"),
             t(zh, "c CQ", "c 呼叫 CQ"),
             t(zh, "a Auto", "a 自动"),
             t(zh, "e AutoSeq", "e 自动序列"),
@@ -899,14 +901,14 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "s Step", "s 步进"),
             t(zh, "f MHz", "f 频率"),
             t(zh, "m Mode", "m 模式"),
-            t(zh, "t TxEn", "t 发射开关"),
             t(zh, "PgUp/Dn Pwr", "PgUp/Dn 功率"),
+            t(zh, "t TxEn", "t 发射开关"),
             t(zh, "q Quit", "q 退出"),
         ],
         Screen::Settings => vec![
             t(zh, "Tab Pane", "Tab 切块"),
             t(zh, "↑↓ Select", "↑↓ 选择"),
-            t(zh, "←→ Change", "←→ 修改"),
+            t(zh, "←→ Change/Cycle", "←→ 修改/切换"),
             t(zh, "Enter Edit", "Enter 编辑"),
             t(zh, "q Quit", "q 退出"),
             t(zh, "Esc Back", "Esc 返回"),
@@ -931,7 +933,30 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         ));
         spans.push(Span::raw(" "));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let max = usize::from(width.max(1));
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let span_width = display_width(&span.content);
+        if used > 0 && used + span_width > max {
+            rows.push(Line::from(std::mem::take(&mut current)));
+            used = 0;
+        }
+        used += span_width;
+        current.push(span);
+    }
+    if !current.is_empty() {
+        rows.push(Line::from(current));
+    }
+    if rows.is_empty() {
+        rows.push(Line::from(""));
+    }
+    rows
+}
+
+fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, lines: Vec<Line<'static>>) {
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_header(
