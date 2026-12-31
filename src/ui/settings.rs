@@ -1171,7 +1171,10 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                     },
                 )];
                 spans.push(Span::styled(swatch, theme.badge(preview)));
-                spans.push(Span::styled("  ←→ cycle", theme.dim()));
+                spans.push(Span::styled(
+                    t(zh, "  Enter hex · ←→ preset", "  输入 #RRGGBB · ←→ 预设"),
+                    theme.dim(),
+                ));
                 Line::from(spans)
             } else {
                 let text = format!("{prefix}{shown}");
