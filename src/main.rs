@@ -37,7 +37,9 @@ pub fn main() {
 /// then keep processing slot-based decode and transmit cycles until shutdown.
 fn run_application() -> Result<(), Box<dyn Error>> {
     let config_file = config::ConfigFile::new(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config").join("config.toml"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("config")
+            .join("config.toml"),
     );
     let config = config_file.load()?;
 
@@ -61,8 +63,10 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         config.logging.run_keep_days,
         config.logging.run_memory_lines,
     )?;
-    let mut qso_log_store =
-        logs::QsoLog::new(PathBuf::from(&config.logging.adif_log_dir), config.logging.adif_keep_days)?;
+    let mut qso_log_store = logs::QsoLog::new(
+        PathBuf::from(&config.logging.adif_log_dir),
+        config.logging.adif_keep_days,
+    )?;
     let mut worked_calls_log =
         logs::WorkedLog::load(PathBuf::from(&config.reporting.worked_calls_path))?;
     let mut worked_grids_log =
@@ -76,15 +80,25 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let tx_audio_hz = config.tx.tx_offset_hz;
     let hide_worked = config.ui.hide_worked;
     let feed = ui::feed::UiFeed::new(freq_mhz, mode_upper);
-    let state = Arc::new(Mutex::new(ui::tui::UiState::new(config.station.callsign.clone())));
+    let state = Arc::new(Mutex::new(ui::UiState::new(
+        config.station.callsign.clone(),
+        &config,
+        config_file.path().to_path_buf(),
+    )));
     let shutdown = Arc::new(AtomicBool::new(false));
 
     let ui_state = Arc::clone(&state);
     let ui_config = config.ui.clone();
+    let ui_config_copy = config.clone();
     let ui_shutdown = Arc::clone(&shutdown);
     let ui_thread = thread::spawn(move || {
-        let _ = ui::run_tui(ui_state, feed, ui_config, ui_shutdown);
+        let _ = ui::run_tui(ui_state, feed, ui_config, ui_config_copy, ui_shutdown);
     });
+
+    let poll_rig = rig.clone();
+    let poll_state = Arc::clone(&state);
+    let poll_shutdown = Arc::clone(&shutdown);
+    thread::spawn(move || rig_poll_loop(poll_rig, poll_state, poll_shutdown));
 
     let mut worked_set: HashSet<String> = worked_calls_log.set().clone();
     let mut worked_grids: HashSet<String> = worked_grids_log.set().clone();
@@ -182,7 +196,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         if pcm.len() >= expected_len / 2 {
             let results = modem::decode_ft8_slot(&mut decoder, &pcm);
             qso.on_decode(&results, prev_parity, prev_index);
-            if config.behavior.auto_operator && qso.state_name() == "Idle" && !qso.is_manual_cq_active() {
+            if auto_mode_enabled(&state) && qso.state_name() == "Idle" && !qso.is_manual_cq_active()
+            {
                 let candidates = auto_reply::extract_cq_candidates(&results);
                 if !candidates.is_empty() {
                     let worked_ctx = auto_reply::WorkedContext {
@@ -190,7 +205,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         grids: worked_grids.clone(),
                         dxcc: worked_dxcc.clone(),
                     };
-                    let outcome = auto_reply::evaluate(&config.auto_reply, &candidates, &worked_ctx);
+                    let outcome =
+                        auto_reply::evaluate(&config.auto_reply, &candidates, &worked_ctx);
                     for scored in &outcome.ranked {
                         let line = auto_reply::format_decision(scored);
                         if let Err(e) = run_log_store.append_event(prev_index, "AUTO", &line) {
@@ -198,7 +214,15 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                         }
                     }
                     if let Some(selected) = &outcome.selected {
-                        qso.start_manual_qso(selected.candidate.call.clone(), prev_parity, prev_index);
+                        if let Ok(mut ui_guard) = state.lock() {
+                            ui_guard.auto_last_decision =
+                                Some(auto_reply::format_decision(selected));
+                        }
+                        qso.start_manual_qso(
+                            selected.candidate.call.clone(),
+                            prev_parity,
+                            prev_index,
+                        );
                     }
                 }
             }
@@ -365,7 +389,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn sync_cq_to_ui(state: &Arc<Mutex<ui::tui::UiState>>, active: bool, last: &mut bool) {
+fn sync_cq_to_ui(state: &Arc<Mutex<ui::UiState>>, active: bool, last: &mut bool) {
     if active != *last {
         state.lock().unwrap().pending_cq = active;
         *last = active;
@@ -374,7 +398,7 @@ fn sync_cq_to_ui(state: &Arc<Mutex<ui::tui::UiState>>, active: bool, last: &mut 
 
 /// Waits for the UI render generation to catch up with the newest state update.
 fn wait_for_ui_render(
-    state: &Arc<Mutex<ui::tui::UiState>>,
+    state: &Arc<Mutex<ui::UiState>>,
     timeout: Duration,
     shutdown: &Arc<AtomicBool>,
 ) -> bool {
@@ -425,7 +449,7 @@ fn record_transmit_line(
     run_log: &mut logs::RunLog,
     right_lines: &mut VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)>,
     last_right_slot: &mut Option<u64>,
-    state: &Arc<Mutex<ui::tui::UiState>>,
+    state: &Arc<Mutex<ui::UiState>>,
     freq_mhz: f64,
     mode: &str,
     mem_lines: usize,
@@ -483,6 +507,65 @@ fn play_transmit_message(
         shutdown,
     ) {
         eprintln!("transmit failed: {error}");
+    }
+}
+
+fn auto_mode_enabled(state: &Arc<Mutex<ui::UiState>>) -> bool {
+    state
+        .lock()
+        .map(|guard| guard.auto_enabled)
+        .unwrap_or(false)
+}
+
+/// Keeps the dashboard rig panel in sync and applies tuning requests from the UI.
+fn rig_poll_loop(
+    rig: engine::RigHandle,
+    state: Arc<Mutex<ui::UiState>>,
+    shutdown: Arc<AtomicBool>,
+) {
+    const POLL_INTERVAL: Duration = Duration::from_millis(400);
+    while !shutdown.load(Ordering::Relaxed) {
+        let (pending_frequency, pending_mode) = {
+            match state.lock() {
+                Ok(mut guard) => (
+                    guard.rig.pending_frequency_hz.take(),
+                    guard.rig.pending_mode.take(),
+                ),
+                Err(_) => break,
+            }
+        };
+        let mut error: Option<String> = None;
+        if let Some(hz) = pending_frequency {
+            if let Err(e) = rig.set_frequency_hz(hz) {
+                error = Some(e.to_string());
+            }
+        }
+        if let Some(mode_setting) = pending_mode {
+            let mode = engine::rig_mode_from_setting(&mode_setting);
+            if let Err(e) = rig.set_mode(mode) {
+                error = Some(e.to_string());
+            }
+        }
+        let frequency = rig.frequency_hz();
+        let mode = rig.mode();
+        let connected = frequency.is_ok() && mode.is_ok();
+        if let Ok(mut guard) = state.lock() {
+            guard.rig.connected = connected;
+            if let Ok(hz) = frequency {
+                guard.rig.frequency_hz = Some(hz);
+            }
+            if let Ok(current_mode) = mode {
+                guard.rig.mode = Some(match current_mode {
+                    rig::RigMode::Usb => "USB".to_string(),
+                    rig::RigMode::Lsb => "LSB".to_string(),
+                    rig::RigMode::DataUpper => "Data/Pkt".to_string(),
+                    rig::RigMode::DataLower => "Data-L".to_string(),
+                    rig::RigMode::None => "None".to_string(),
+                });
+            }
+            guard.rig.last_error = error;
+        }
+        thread::sleep(POLL_INTERVAL);
     }
 }
 

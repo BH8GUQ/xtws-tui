@@ -460,9 +460,9 @@ pub fn format_snr(snr: i32) -> String {
     }
 }
 
-/// Returns whether the token looks like a valid Maidenhead grid square.
+/// Returns whether the token is a valid Maidenhead grid square.
 ///
-/// Mirrors the UI helper in `presentation::ui::feed` so the domain layer stays
+/// Keeps the same rule as the UI helper in `ui::feed`, so that the QSO
 /// independent of the presentation layer.
 fn is_maidenhead_grid(s: &str) -> bool {
     match s {

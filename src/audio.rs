@@ -75,7 +75,7 @@ impl AudioIo {
                 if let Ok(host) = cpal::host_from_id(id) {
                     let name = match id {
                         HostId::PulseAudio => "pulse",
-                        HostId::Alsa => "alsa"
+                        HostId::Alsa => "alsa",
                     };
                     return Ok(Self {
                         host,

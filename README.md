@@ -1,227 +1,80 @@
 # XTWS-TUI
 
-[English](README.md) | [中文](README.zh.md)
+English | [中文](README.zh.md)
 
-XTWS-TUI is a Rust-based TUI terminal tool for sending and receiving FT8 / FT4 weak signal modes
+An FT8 operating tool for the terminal: rig control through rigctld, audio through ALSA or PulseAudio.
 
-## Features
+## Why it exists
 
-- FT8 / FT4 audio capture and decoding
-- Terminal UI showing RX / TX / event information
-- Automatic tracking of worked callsigns, grids, and DXCC prefixes
-- QSO state machine with automatic CQ and manual replies
-- Runtime logs and ADIF QSO log output
-- Configurable UI colors, sample rate, log directories, and frequency settings
+WSJT-X needs a graphical desktop. Running FT8 over SSH, on a server, or on a headless box otherwise means setting up VNC or X forwarding. XTWS-TUI decodes, transmits, edits config, and browses logs directly in the terminal.
 
-![Demonstration Picture](./images/demonstration.png)
+## Install
 
-## Requirements
+Requirements:
 
-On Linux, the project typically expects:
+- Rust >= 1.85 (2024 edition)
+- `pkg-config`
+- ALSA and PulseAudio development libraries
+- Hamlib's `rigctld`
 
-- Rust 2024 edition
-- ALSA or PipeWire audio libraries
-- A valid audio input/output device such as a sound card or USB audio interface
-- A terminal environment that supports interactive TUI rendering
-
-On Debian / Ubuntu, install the build dependencies with:
+Debian / Ubuntu:
 
 ```bash
-sudo apt install build-essential pkg-config libasound2-dev
+$ sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib
+$ cargo build --release
 ```
 
-## Quick Start
-
-### 1. Install Rust
+## Quick start
 
 ```bash
-rustup default stable
+$ cp config/config.toml.example config/config.toml
+$ $EDITOR config/config.toml    # at least set station.callsign and station.grid
+$ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
+$ ./target/release/xtws-tui
 ```
 
-### 2. Enter the project directory
+`F1` opens the dashboard, `F2` edits and saves config, `F3` browses logs. On the dashboard: `Tab` switches focus, `Enter` replies to the selected station, `c` toggles CQ, `a` toggles automatic mode, `+` / `-` tunes, `f` enters a frequency in kHz, `m` cycles mode, `q` quits.
 
-```bash
-cd xtws-tui
-```
-
-### 3. Build the project
-
-```bash
-cargo build --release
-```
-
-### 4. Run the application
-
-```bash
-cargo run --release
-```
-
-If you already have a built binary, you can also run it directly:
-
-```bash
-./target/release/xtws-tui
-```
-
-> If you are using a release build, the compiled binary can usually be launched directly without extra setup.
+The runtime configuration file is `config/config.toml`; for development you can also use `cargo run --release`.
 
 ## Configuration
 
-The main configuration file is [config/config.toml](config/config.toml).
+All keys and comments are in [`config/config.toml.example`](config/config.toml.example). Common keys (defaults from that template):
 
-### Minimal configuration
+| Name | Default | Description |
+|---|---|---|
+| `station.callsign` | `N0CALL` | Callsign used for TX and logging |
+| `station.grid` | `FN31` | Maidenhead grid |
+| `station.iaru_region` | `3` | IARU region (1 Europe/Africa, 2 Americas, 3 Asia-Pacific) |
+| `radio.network_host` | `127.0.0.1` | rigctld host |
+| `radio.network_port` | `4532` | rigctld port |
+| `radio.ptt_method` | `CAT` | `CAT` keys PTT through rigctld, `VOX` leaves it alone |
+| `radio.mode` | `Data/Pkt` | Radio mode for data (`Data/Pkt` / `USB` / `LSB` / `None`) |
+| `radio.reconnect_delay_ms` | `2000` | rigctld reconnect delay in milliseconds |
+| `frequency.protocol` | `FT8` | Digital mode; FT8 is the implemented one |
+| `frequency.dial_mhz` | `21.074` | Dial frequency in MHz, written on startup and reconnect |
+| `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
+| `audio.soundcard_input` | unset | Input device name, system default when empty |
+| `audio.soundcard_output` | unset | Output device name, system default when empty |
+| `decode.low_freq_hz` / `decode.high_freq_hz` | `100.0` / `3000.0` | Decode passband edges in Hz |
+| `tx.tx_offset_hz` | `1500.0` | TX audio offset inside the passband in Hz |
+| `behavior.auto_operator` | `false` | Pick the best CQ candidate and reply automatically |
+| `behavior.cq_slot` | `0` | CQ slot parity (0 even, 1 odd) |
+| `auto_reply.min_score` | `1.0` | Minimum score before replying |
+| `auto_reply.rules[].id` | — | Scoring rules: `new_dxcc`, `new_grid`, `new_call`, `worked_before`, `positive_snr`, each with `enabled` and `weight` |
+| `logging.run_log_dir` | `logs/run` | Runtime log directory |
+| `logging.adif_log_dir` | `logs/qso` | ADIF log directory |
+| `ui.left_percent` | `55` | Dashboard RX pane width percent (30–75) |
 
-The smallest useful configuration is usually:
+Automatic reply scores CQ candidates by rule weights; candidate scores and matched rules are written to the runtime log, filterable in `F3`.
 
-```toml
-[user]
-call = "JA1ABC"
-grid = "PM95"
-freq_mhz = 21.074
+## FAQ
 
-[device.radio]
-protocol = "ft8"
-
-[log.run]
-dir = "logs/run"
-keep_days = 30
-mem_lines = 1000
-
-[log.qso]
-dir = "logs/qso"
-keep_days = 3650
-
-[log.worked]
-calls_path = "logs/worked_calls.txt"
-grids_path = "logs/worked_grids.txt"
-```
-
-This covers the essential station identity, protocol selection, and log locations. The application will fill in many defaults for audio, UI, and FT8/FT4 build settings if you do not override them.
-
-Common configuration sections:
-
-- `[user]`: callsign, grid, and operating frequency
-- `[device.radio]`: protocol and radio mode settings
-- `[ui]`: UI layout, refresh interval, colors, and filtering
-- `[qso]`: auto-reply behavior, retry counts, and CQ settings
-- `[log.run]` / `[log.qso]` / `[log.worked]`: log paths and retention settings
-- `[build.ft8]` / `[build.ft4]`: transmit parameters and sample rates
-- `[decode.ft8]` / `[decode.ft4]`: decode range settings
-
-Example:
-
-```toml
-[user]
-call = "JA1ABC"
-grid = "PM95"
-freq_mhz = 21.074
-
-[device.radio]
-protocol = "ft8"
-```
-
-## Project Structure
-
-```text
-.
-├── Cargo.toml
-├── README.md
-├── README.zh.md
-├── LICENSE
-├── THIRD_PARTY_NOTICES.md
-├── config/
-│   ├── config.toml
-│   └── dxcc.txt
-├── logs/
-│   ├── qso/
-│   ├── run/
-│   ├── worked_calls.txt
-│   └── worked_grids.txt
-└── src/
-    ├── main.rs
-    ├── domain/
-    │   ├── mod.rs
-    │   ├── config.rs
-    │   ├── dxcc.rs
-    │   ├── qso.rs
-    │   └── worked.rs
-    ├── infrastructure/
-    │   ├── mod.rs
-    │   ├── audio.rs
-    │   ├── decode.rs
-    │   ├── qso_log.rs
-    │   ├── run_log.rs
-    │   ├── signal.rs
-    │   └── slot.rs
-    └── presentation/
-        ├── mod.rs
-        └── ui/
-            ├── mod.rs
-            ├── feed.rs
-            └── tui.rs
-```
-
-## Module Overview
-
-- [src/main.rs](src/main.rs): application entry point coordinating config, audio, logs, decoding, and the TUI
-- [src/domain/config.rs](src/domain/config.rs): configuration structs, defaults, and validation
-- [src/domain/qso.rs](src/domain/qso.rs): QSO state machine and message handling
-- [src/domain/worked.rs](src/domain/worked.rs): tracked callsign and grid cache
-- [src/infrastructure/audio.rs](src/infrastructure/audio.rs): audio device management, capture, and playback
-- [src/infrastructure/decode.rs](src/infrastructure/decode.rs): FT8 / FT4 decoder wrapper
-- [src/infrastructure/run_log.rs](src/infrastructure/run_log.rs): runtime log recording
-- [src/infrastructure/qso_log.rs](src/infrastructure/qso_log.rs): ADIF QSO log export
-- [src/infrastructure/signal.rs](src/infrastructure/signal.rs): FT8 waveform generation and modulation signal synthesis
-- [src/infrastructure/slot.rs](src/infrastructure/slot.rs): slot timing and parity logic
-- [src/presentation/ui/feed.rs](src/presentation/ui/feed.rs): UI text formatting and status tagging
-- [src/presentation/ui/tui.rs](src/presentation/ui/tui.rs): terminal interface and interaction handling
-
-## Log Output
-
-The program writes logs to the following locations:
-
-- `logs/run/`: runtime logs grouped by date
-- `logs/qso/`: ADIF QSO logs
-- `logs/worked_calls.txt`: tracked callsigns
-- `logs/worked_grids.txt`: tracked grids
-
-## UI Controls
-
-Common TUI controls:
-
-- `q`: quit the application
-- `d`: start CQ
-- `↑ / ↓`: move up or down in the panel
-- `← / →`: switch focus between left and right panes
-- `Enter`: initiate or respond to a selected item
-
-## Troubleshooting
-
-### 1. No audio input or output device
-
-Ensure ALSA or PipeWire is working correctly and that your configured input/output device names match actual hardware.
-
-### 2. Build failure
-
-If you hit dependency or system-library issues, verify the required packages are installed:
-
-```bash
-sudo apt install build-essential pkg-config libasound2-dev
-```
-
-### 3. Decoder is not producing results
-
-Check the following:
-
-- the configured frequency matches the protocol being used
-- the sample rate is correct
-- the input audio is valid FT8 / FT4 content
-- the audio device is connected and receiving signal properly
+- **Header shows `RIG --`**: rigctld is not running, or `radio.network_host` / `radio.network_port` is wrong. Check `rigctld -t 4532`; the background worker reconnects automatically.
+- **Frequency keeps jumping back**: startup and every reconnect write `frequency.dial_mhz` and `radio.mode` to the radio. To tune at runtime use `+` / `-` or `f` on the dashboard.
+- **No audio / device fails to open**: without PulseAudio set `audio.backend` to `alsa` and put device names from `aplay -l` / `arecord -l` into `audio.soundcard_input` / `audio.soundcard_output`.
+- **Does FT4 work?**: No, only FT8 encode/decode is implemented.
 
 ## License
 
-This project is licensed under GPL-3.0-only. Use, modification, and distribution must comply with the terms of the GNU General Public License v3.0.
-
-Additional references:
-
-- https://www.gnu.org/licenses/gpl-3.0.html
-- https://spdx.org/licenses/GPL-3.0-only.html
+GPL-3.0, full text in [LICENSE](LICENSE).

@@ -1,4 +1,4 @@
-# XTWS-TUI configuration (WSJT-X style layout)
+# XTWS-TUI configuration
 # Every key is shown with its default value; delete a line to fall back to the default.
 
 [station]
@@ -10,7 +10,7 @@ grid = "FN31"
 iaru_region = 3
 
 [radio]
-# WSJT-X "Rig" selection. "Hamlib NET rigctl" talks to rigctld over TCP.
+# Rig back-end; "Hamlib NET rigctl" connects to rigctld over TCP.
 rig = "Hamlib NET rigctl"
 network_host = "127.0.0.1"
 network_port = 4532
@@ -32,7 +32,7 @@ duplex = false
 protocol = "FT8"
 # Dial frequency in MHz (VFO A at the transverter input).
 dial_mhz = 21.074
-# WSJT-X-style working frequency table (Band / Mode / Frequency).
+# Working frequency table (band / mode / frequency).
 # [[frequency.working]]
 # band = "20m"
 # mode = "FT8"

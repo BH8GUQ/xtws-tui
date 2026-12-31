@@ -6,12 +6,10 @@ use mfsk_core::ft8::Ft8;
 use mfsk_core::msg::decoded::Decoded;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-
 // FT8/FT4 decoding helpers built on top of mfsk_core.
 //
 // These functions wrap the decoder API and return a flat list of decoded rows for
 // the state machine and UI to consume.
-
 
 /// Decodes a single FT8 slot from PCM audio and returns the candidate messages.
 pub fn decode_ft8_slot(decoder: &mut Decoder<Ft8>, audio: &[i16]) -> Vec<Decoded> {
@@ -29,7 +27,6 @@ pub fn decode_ft4_slot(decoder: &mut Decoder<Ft4>, audio: &[i16]) -> Vec<Decoded
 //
 // This module turns a packed 77-bit message into PCM samples that the audio layer
 // can play over the configured TX device.
-
 
 /// Synthesizes a complete FT8 transmission frame with the configured TX offset and silence padding.
 pub fn synthesize_ft8_audio(msg77: &[u8; 77], cfg: &config::TxConfig) -> Vec<i16> {
@@ -61,7 +58,6 @@ pub fn synthesize_ft4_audio(msg77: &[u8; 77], cfg: &config::TxConfig) -> Vec<i16
 //
 // The helpers here convert wall-clock time into numeric slot indices and parity
 // values, making the loop scheduler deterministic across every radio frame.
-
 
 /// FT8 uses 15-second slots; FT4 uses the shorter 7.5-second cadence.
 pub const FT8_SLOT: Duration = Duration::from_secs(15);

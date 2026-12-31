@@ -1,8 +1,6 @@
 //! Configuration schema, legacy-key migration and comment-preserving persistence.
 //!
-//! Field names follow WSJT-X's settings vocabulary (Station / Radio / Audio /
-//! Frequency / Behaviour / Reporting / Logging) so that the TUI settings page can
-//! mirror the layout ham operators already know.
+//! Sections group settings by purpose; defaults apply when keys are omitted.
 
 use serde::Deserialize;
 use std::error::Error;
@@ -292,11 +290,31 @@ fn default_min_reply_score() -> f32 {
 }
 fn default_reply_rules() -> Vec<AutoReplyRule> {
     vec![
-        AutoReplyRule { id: "new_dxcc".into(), enabled: true, weight: 100.0 },
-        AutoReplyRule { id: "new_grid".into(), enabled: true, weight: 30.0 },
-        AutoReplyRule { id: "new_call".into(), enabled: true, weight: 20.0 },
-        AutoReplyRule { id: "worked_before".into(), enabled: true, weight: -100.0 },
-        AutoReplyRule { id: "positive_snr".into(), enabled: true, weight: 5.0 },
+        AutoReplyRule {
+            id: "new_dxcc".into(),
+            enabled: true,
+            weight: 100.0,
+        },
+        AutoReplyRule {
+            id: "new_grid".into(),
+            enabled: true,
+            weight: 30.0,
+        },
+        AutoReplyRule {
+            id: "new_call".into(),
+            enabled: true,
+            weight: 20.0,
+        },
+        AutoReplyRule {
+            id: "worked_before".into(),
+            enabled: true,
+            weight: -100.0,
+        },
+        AutoReplyRule {
+            id: "positive_snr".into(),
+            enabled: true,
+            weight: 5.0,
+        },
     ]
 }
 fn default_worked_calls_path() -> String {
@@ -359,23 +377,35 @@ fn default_ui_color_rx_to_me() -> String {
 
 impl Default for StationConfig {
     fn default() -> Self {
-        Self { callsign: String::new(), grid: String::new(), iaru_region: default_iaru_region() }
+        Self {
+            callsign: String::new(),
+            grid: String::new(),
+            iaru_region: default_iaru_region(),
+        }
     }
 }
 impl Default for RadioConfig {
     fn default() -> Self {
         Self {
-            rig: default_rig(), network_host: default_network_host(),
-            network_port: default_network_port(), ptt_method: default_ptt_method(),
-            mode: default_radio_mode(), split_operation: default_split_operation(),
+            rig: default_rig(),
+            network_host: default_network_host(),
+            network_port: default_network_port(),
+            ptt_method: default_ptt_method(),
+            mode: default_radio_mode(),
+            split_operation: default_split_operation(),
             poll_interval_ms: default_poll_interval_ms(),
-            reconnect_delay_ms: default_reconnect_delay_ms(), duplex: false,
+            reconnect_delay_ms: default_reconnect_delay_ms(),
+            duplex: false,
         }
     }
 }
 impl Default for FrequencyConfig {
     fn default() -> Self {
-        Self { protocol: default_protocol(), dial_mhz: default_dial_mhz(), working: Vec::new() }
+        Self {
+            protocol: default_protocol(),
+            dial_mhz: default_dial_mhz(),
+            working: Vec::new(),
+        }
     }
 }
 impl Default for AudioConfig {
@@ -389,13 +419,17 @@ impl Default for AudioConfig {
 }
 impl Default for DecodeConfig {
     fn default() -> Self {
-        Self { low_freq_hz: default_low_freq_hz(), high_freq_hz: default_high_freq_hz() }
+        Self {
+            low_freq_hz: default_low_freq_hz(),
+            high_freq_hz: default_high_freq_hz(),
+        }
     }
 }
 impl Default for TxConfig {
     fn default() -> Self {
         Self {
-            sample_rate: default_sample_rate(), tx_offset_hz: default_tx_offset_hz(),
+            sample_rate: default_sample_rate(),
+            tx_offset_hz: default_tx_offset_hz(),
             amplitude: default_tx_amplitude(),
             ft8_start_delay_seconds: default_ft8_start_delay_seconds(),
             ft4_start_delay_seconds: default_ft4_start_delay_seconds(),
@@ -405,8 +439,12 @@ impl Default for TxConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
-            auto_operator: false, auto_reply_cq: true, auto_reply_new_grid: true,
-            auto_reply_new_dxcc: true, reply_to_worked: false, cq_slot: default_cq_slot(),
+            auto_operator: false,
+            auto_reply_cq: true,
+            auto_reply_new_grid: true,
+            auto_reply_new_dxcc: true,
+            reply_to_worked: false,
+            cq_slot: default_cq_slot(),
             max_retries: default_max_retries(),
             idle_slots_before_cq: default_idle_slots_before_cq(),
             auto_cq_attempts: default_auto_cq_attempts(),
@@ -415,7 +453,10 @@ impl Default for BehaviorConfig {
 }
 impl Default for AutoReplyConfig {
     fn default() -> Self {
-        Self { min_score: default_min_reply_score(), rules: default_reply_rules() }
+        Self {
+            min_score: default_min_reply_score(),
+            rules: default_reply_rules(),
+        }
     }
 }
 impl Default for ReportingConfig {
@@ -429,8 +470,10 @@ impl Default for ReportingConfig {
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
-            run_log_dir: default_run_log_dir(), run_keep_days: default_run_keep_days(),
-            run_memory_lines: default_run_memory_lines(), adif_log_dir: default_adif_log_dir(),
+            run_log_dir: default_run_log_dir(),
+            run_keep_days: default_run_keep_days(),
+            run_memory_lines: default_run_memory_lines(),
+            adif_log_dir: default_adif_log_dir(),
             adif_keep_days: default_adif_keep_days(),
         }
     }
@@ -438,9 +481,12 @@ impl Default for LoggingConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            refresh_ms: default_ui_refresh_ms(), left_percent: default_ui_left_percent(),
-            show_rx: default_ui_show_rx(), show_tx: default_ui_show_tx(),
-            show_evt: default_ui_show_evt(), hide_worked: default_ui_hide_worked(),
+            refresh_ms: default_ui_refresh_ms(),
+            left_percent: default_ui_left_percent(),
+            show_rx: default_ui_show_rx(),
+            show_tx: default_ui_show_tx(),
+            show_evt: default_ui_show_evt(),
+            hide_worked: default_ui_hide_worked(),
             color_new_call: default_ui_color_new_call(),
             color_new_grid: default_ui_color_new_grid(),
             color_new_dxcc: default_ui_color_new_dxcc(),
@@ -454,25 +500,46 @@ impl Default for UiConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            station: StationConfig::default(), radio: RadioConfig::default(),
-            frequency: FrequencyConfig::default(), audio: AudioConfig::default(),
-            decode: DecodeConfig::default(), tx: TxConfig::default(),
-            behavior: BehaviorConfig::default(), auto_reply: AutoReplyConfig::default(),
-            reporting: ReportingConfig::default(), logging: LoggingConfig::default(),
-            ui: UiConfig::default(), test: TestConfig::default(),
+            station: StationConfig::default(),
+            radio: RadioConfig::default(),
+            frequency: FrequencyConfig::default(),
+            audio: AudioConfig::default(),
+            decode: DecodeConfig::default(),
+            tx: TxConfig::default(),
+            behavior: BehaviorConfig::default(),
+            auto_reply: AutoReplyConfig::default(),
+            reporting: ReportingConfig::default(),
+            logging: LoggingConfig::default(),
+            ui: UiConfig::default(),
+            test: TestConfig::default(),
         }
     }
 }
 
 const VALID_COLORS: [&str; 19] = [
-    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "gray", "darkgray",
-    "lightred", "lightgreen", "lightyellow", "lightblue", "lightmagenta", "lightcyan",
-    "white", "reset", "orange", "purple",
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "gray",
+    "darkgray",
+    "lightred",
+    "lightgreen",
+    "lightyellow",
+    "lightblue",
+    "lightmagenta",
+    "lightcyan",
+    "white",
+    "reset",
+    "orange",
+    "purple",
 ];
 
 impl Config {
-    /// Parses a TOML document written either in the current WSJT-X-style layout or
-    /// in the pre-0.3 xtws-tui layout (legacy sections are upgraded in memory).
+    /// Parses a TOML document; old section names are upgraded in memory.
     pub fn from_toml_str(text: &str) -> ConfigResult<Self> {
         let raw: toml::Value = toml::from_str(text)?;
         let upgraded = upgrade_legacy_layout(raw)?;
@@ -575,7 +642,11 @@ fn validate_tx(tx: &TxConfig, protocol: &str) -> ConfigResult<()> {
     if tx.sample_rate == 0 || tx.tx_offset_hz <= 0.0 || tx.amplitude <= 0 {
         return Err("tx sample_rate, tx_offset_hz and amplitude must be positive".into());
     }
-    let slot_seconds = if protocol.eq_ignore_ascii_case("FT4") { 7.5 } else { 15.0 };
+    let slot_seconds = if protocol.eq_ignore_ascii_case("FT4") {
+        7.5
+    } else {
+        15.0
+    };
     let start_delay = if protocol.eq_ignore_ascii_case("FT4") {
         tx.ft4_start_delay_seconds
     } else {
@@ -616,9 +687,7 @@ fn validate_paths(reporting: &ReportingConfig, logging: &LoggingConfig) -> Confi
     if logging.run_log_dir.is_empty() || logging.adif_log_dir.is_empty() {
         return Err("logging dirs must not be empty".into());
     }
-    if logging.run_keep_days == 0 || logging.adif_keep_days == 0
-        || logging.run_memory_lines == 0
-    {
+    if logging.run_keep_days == 0 || logging.adif_keep_days == 0 || logging.run_memory_lines == 0 {
         return Err("logging keep days and run_memory_lines must be > 0".into());
     }
     Ok(())
@@ -629,8 +698,12 @@ fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
         return Err("ui.refresh_ms must be > 0 and left_percent in 1..99".into());
     }
     for color in [
-        &ui.color_new_call, &ui.color_new_grid, &ui.color_new_dxcc,
-        &ui.color_working, &ui.color_worked, &ui.color_rx_to_me,
+        &ui.color_new_call,
+        &ui.color_new_grid,
+        &ui.color_new_dxcc,
+        &ui.color_working,
+        &ui.color_worked,
+        &ui.color_rx_to_me,
     ] {
         if !VALID_COLORS.contains(&color.as_str()) {
             return Err(format!("invalid color name: {color}").into());
@@ -649,8 +722,7 @@ fn validate_test(test: &TestConfig) -> ConfigResult<()> {
     Ok(())
 }
 
-/// Upgrades a pre-0.3 TOML value tree (`[user]`, `[device]`, `[build]`, `[qso]`,
-/// `[log]`) into the WSJT-X-style layout used by the current schema.
+/// Moves legacy sections (`[user]`, `[device]`, `[build]`, `[qso]`, `[log]`) into the current sections.
 fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
     let legacy = root.get("user").is_some()
         || root.get("device").is_some()
@@ -668,11 +740,17 @@ fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
         cursor.remove(*last)
     };
     let mut station = toml::map::Map::new();
-    if let Some(v) = take(&mut root, &["user", "call"]) { station.insert("callsign".into(), v); }
-    if let Some(v) = take(&mut root, &["user", "grid"]) { station.insert("grid".into(), v); }
+    if let Some(v) = take(&mut root, &["user", "call"]) {
+        station.insert("callsign".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["user", "grid"]) {
+        station.insert("grid".into(), v);
+    }
     let dial = take(&mut root, &["user", "freq_mhz"]);
     let mut frequency = toml::map::Map::new();
-    if let Some(v) = dial { frequency.insert("dial_mhz".into(), v); }
+    if let Some(v) = dial {
+        frequency.insert("dial_mhz".into(), v);
+    }
     if let Some(v) = take(&mut root, &["device", "radio", "protocol"]) {
         frequency.insert("protocol".into(), v);
     }
@@ -683,7 +761,11 @@ fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
     let mut audio = toml::map::Map::new();
     for key in ["backend", "input", "output"] {
         if let Some(v) = take(&mut root, &["device", "audio", key]) {
-            let new_key = match key { "input" => "soundcard_input", "output" => "soundcard_output", k => k };
+            let new_key = match key {
+                "input" => "soundcard_input",
+                "output" => "soundcard_output",
+                k => k,
+            };
             audio.insert(new_key.into(), v);
         }
     }
@@ -700,8 +782,12 @@ fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
         }
     }
     let mut decode = toml::map::Map::new();
-    if let Some(v) = take(&mut root, &["decode", "ft8", "freq_min"]) { decode.insert("low_freq_hz".into(), v); }
-    if let Some(v) = take(&mut root, &["decode", "ft8", "freq_max"]) { decode.insert("high_freq_hz".into(), v); }
+    if let Some(v) = take(&mut root, &["decode", "ft8", "freq_min"]) {
+        decode.insert("low_freq_hz".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["decode", "ft8", "freq_max"]) {
+        decode.insert("high_freq_hz".into(), v);
+    }
     let mut behavior = toml::map::Map::new();
     for (old, new) in [
         ("auto_reply_cq", "auto_reply_cq"),
@@ -714,22 +800,44 @@ fn upgrade_legacy_layout(mut root: toml::Value) -> ConfigResult<toml::Value> {
         ("auto_cq_attempts", "auto_cq_attempts"),
         ("cq_max_retries", "auto_cq_attempts"),
     ] {
-        if let Some(v) = take(&mut root, &["qso", old]) { behavior.insert(new.into(), v); }
+        if let Some(v) = take(&mut root, &["qso", old]) {
+            behavior.insert(new.into(), v);
+        }
     }
     let mut reporting = toml::map::Map::new();
-    if let Some(v) = take(&mut root, &["log", "worked", "calls_path"]) { reporting.insert("worked_calls_path".into(), v); }
-    if let Some(v) = take(&mut root, &["log", "worked", "grids_path"]) { reporting.insert("worked_grids_path".into(), v); }
+    if let Some(v) = take(&mut root, &["log", "worked", "calls_path"]) {
+        reporting.insert("worked_calls_path".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["log", "worked", "grids_path"]) {
+        reporting.insert("worked_grids_path".into(), v);
+    }
     let mut logging = toml::map::Map::new();
-    if let Some(v) = take(&mut root, &["log", "run", "dir"]) { logging.insert("run_log_dir".into(), v); }
-    if let Some(v) = take(&mut root, &["log", "run", "keep_days"]) { logging.insert("run_keep_days".into(), v); }
-    if let Some(v) = take(&mut root, &["log", "run", "mem_lines"]) { logging.insert("run_memory_lines".into(), v); }
-    if let Some(v) = take(&mut root, &["log", "qso", "dir"]) { logging.insert("adif_log_dir".into(), v); }
-    if let Some(v) = take(&mut root, &["log", "qso", "keep_days"]) { logging.insert("adif_keep_days".into(), v); }
+    if let Some(v) = take(&mut root, &["log", "run", "dir"]) {
+        logging.insert("run_log_dir".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["log", "run", "keep_days"]) {
+        logging.insert("run_keep_days".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["log", "run", "mem_lines"]) {
+        logging.insert("run_memory_lines".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["log", "qso", "dir"]) {
+        logging.insert("adif_log_dir".into(), v);
+    }
+    if let Some(v) = take(&mut root, &["log", "qso", "keep_days"]) {
+        logging.insert("adif_keep_days".into(), v);
+    }
     let table = root.as_table_mut().ok_or("config root must be a table")?;
     for (name, map) in [
-        ("station", station), ("radio", radio), ("frequency", frequency),
-        ("audio", audio), ("decode", decode), ("tx", tx), ("behavior", behavior),
-        ("reporting", reporting), ("logging", logging),
+        ("station", station),
+        ("radio", radio),
+        ("frequency", frequency),
+        ("audio", audio),
+        ("decode", decode),
+        ("tx", tx),
+        ("behavior", behavior),
+        ("reporting", reporting),
+        ("logging", logging),
     ] {
         if map.is_empty() {
             continue;
@@ -797,7 +905,9 @@ fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut Table {
     if !document[name].is_table() {
         document[name] = Item::Table(Table::new());
     }
-    document[name].as_table_mut().expect("table was just ensured")
+    document[name]
+        .as_table_mut()
+        .expect("table was just ensured")
 }
 
 fn set_str(table: &mut Table, key: &str, text: &str) {
@@ -857,11 +967,15 @@ fn write_audio(document: &mut DocumentMut, audio: &AudioConfig) {
     set_str(table, "backend", &audio.backend);
     match &audio.soundcard_input {
         Some(v) => set_str(table, "soundcard_input", v),
-        None => { table.remove("soundcard_input"); }
+        None => {
+            table.remove("soundcard_input");
+        }
     }
     match &audio.soundcard_output {
         Some(v) => set_str(table, "soundcard_output", v),
-        None => { table.remove("soundcard_output"); }
+        None => {
+            table.remove("soundcard_output");
+        }
     }
 }
 
@@ -876,8 +990,16 @@ fn write_tx(document: &mut DocumentMut, tx: &TxConfig) {
     set_int(table, "sample_rate", i64::from(tx.sample_rate));
     set_float(table, "tx_offset_hz", f64::from(tx.tx_offset_hz));
     set_int(table, "amplitude", i64::from(tx.amplitude));
-    set_float(table, "ft8_start_delay_seconds", f64::from(tx.ft8_start_delay_seconds));
-    set_float(table, "ft4_start_delay_seconds", f64::from(tx.ft4_start_delay_seconds));
+    set_float(
+        table,
+        "ft8_start_delay_seconds",
+        f64::from(tx.ft8_start_delay_seconds),
+    );
+    set_float(
+        table,
+        "ft4_start_delay_seconds",
+        f64::from(tx.ft4_start_delay_seconds),
+    );
 }
 
 fn write_behavior(document: &mut DocumentMut, behavior: &BehaviorConfig) {
@@ -889,8 +1011,16 @@ fn write_behavior(document: &mut DocumentMut, behavior: &BehaviorConfig) {
     set_bool(table, "reply_to_worked", behavior.reply_to_worked);
     set_int(table, "cq_slot", i64::from(behavior.cq_slot));
     set_int(table, "max_retries", i64::from(behavior.max_retries));
-    set_int(table, "idle_slots_before_cq", i64::from(behavior.idle_slots_before_cq));
-    set_int(table, "auto_cq_attempts", i64::from(behavior.auto_cq_attempts));
+    set_int(
+        table,
+        "idle_slots_before_cq",
+        i64::from(behavior.idle_slots_before_cq),
+    );
+    set_int(
+        table,
+        "auto_cq_attempts",
+        i64::from(behavior.auto_cq_attempts),
+    );
 }
 
 fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
@@ -946,7 +1076,9 @@ fn write_test(document: &mut DocumentMut, test: &TestConfig) {
     let table = section(document, "test");
     match &test.manual_tx {
         Some(v) => set_str(table, "manual_tx", v),
-        None => { table.remove("manual_tx"); }
+        None => {
+            table.remove("manual_tx");
+        }
     }
 }
 
@@ -1049,7 +1181,8 @@ network_port = 0
         let bad_color = format!("{MINIMAL}\n[ui]\ncolor_working = \"chartreuse\"\n");
         assert!(Config::from_toml_str(&bad_color).is_err());
 
-        let bad_protocol = format!("{MINIMAL}\n[frequency]\nprotocol = \"JS8\"\ndial_mhz = 14.074\n");
+        let bad_protocol =
+            format!("{MINIMAL}\n[frequency]\nprotocol = \"JS8\"\ndial_mhz = 14.074\n");
         assert!(Config::from_toml_str(&bad_protocol).is_err());
     }
 
