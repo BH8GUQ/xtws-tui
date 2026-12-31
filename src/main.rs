@@ -330,19 +330,16 @@ fn run_application() -> Result<(), Box<dyn Error>> {
 
         if let qso::Action::Transmit { text } = qso.next_action(parity) {
             let _ = capture.take();
-            record_transmit_line(
-                index,
-                parity,
-                tx_audio_hz,
-                &text,
-                &mut run_log_store,
-                &mut right_lines,
-                &mut last_right_slot,
-                &state,
+            TxRecorder {
+                run_log: &mut run_log_store,
+                right_lines: &mut right_lines,
+                last_right_slot: &mut last_right_slot,
+                state: &state,
                 freq_mhz,
-                &mode_for_ui,
+                mode: &mode_for_ui,
                 mem_lines,
-            );
+            }
+            .record(index, parity, tx_audio_hz, &text);
             wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
             play_transmit_message(&audio_io, &rig, &config, &text, &shutdown);
             let _ = capture.take();
@@ -440,44 +437,49 @@ fn wait_until_next_slot_boundary(slot: Duration, shutdown: &Arc<AtomicBool>) -> 
     !shutdown.load(Ordering::Relaxed)
 }
 
-/// Records a TX event in both the in-memory UI right pane and the on-disk run log.
-fn record_transmit_line(
-    index: u64,
-    parity: bool,
-    freq_hz: f32,
-    text: &str,
-    run_log: &mut logs::RunLog,
-    right_lines: &mut VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)>,
-    last_right_slot: &mut Option<u64>,
-    state: &Arc<Mutex<ui::UiState>>,
+/// Writes outgoing FT8 messages to the TX pane, the UI state and the run log.
+struct TxRecorder<'a> {
+    run_log: &'a mut logs::RunLog,
+    right_lines: &'a mut VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)>,
+    last_right_slot: &'a mut Option<u64>,
+    state: &'a Arc<Mutex<ui::UiState>>,
     freq_mhz: f64,
-    mode: &str,
+    mode: &'a str,
     mem_lines: usize,
-) {
-    if *last_right_slot != Some(index) {
-        right_lines.push_back((
-            ui::feed::format_divider_line(index, freq_mhz, mode),
-            None,
-            None,
-        ));
-        while right_lines.len() > mem_lines {
-            right_lines.pop_front();
+}
+
+impl TxRecorder<'_> {
+    fn record(&mut self, index: u64, parity: bool, freq_hz: f32, text: &str) {
+        if *self.last_right_slot != Some(index) {
+            self.right_lines.push_back((
+                ui::feed::format_divider_line(index, self.freq_mhz, self.mode),
+                None,
+                None,
+            ));
+            trim_right_lines(self.right_lines, self.mem_lines);
+            *self.last_right_slot = Some(index);
         }
-        *last_right_slot = Some(index);
+        self.right_lines.push_back((
+            ui::feed::format_tx_line(index, freq_hz, text),
+            None,
+            Some(index),
+        ));
+        trim_right_lines(self.right_lines, self.mem_lines);
+        if let Err(e) = self.run_log.append_tx(index, parity, freq_hz, text) {
+            eprintln!("run log write failed: {e}");
+        }
+        let mut guard = self.state.lock().unwrap();
+        guard.set_right_lines(self.right_lines.iter().cloned().collect());
     }
-    right_lines.push_back((
-        ui::feed::format_tx_line(index, freq_hz, text),
-        None,
-        Some(index),
-    ));
-    while right_lines.len() > mem_lines {
-        right_lines.pop_front();
+}
+
+fn trim_right_lines(
+    lines: &mut VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)>,
+    limit: usize,
+) {
+    while lines.len() > limit {
+        lines.pop_front();
     }
-    if let Err(e) = run_log.append_tx(index, parity, freq_hz, text) {
-        eprintln!("run log write failed: {e}");
-    }
-    let mut s = state.lock().unwrap();
-    s.set_right_lines(right_lines.iter().cloned().collect());
 }
 
 /// Synthesizes and plays a single outgoing FT8 message.
@@ -535,10 +537,10 @@ fn rig_poll_loop(
             }
         };
         let mut error: Option<String> = None;
-        if let Some(hz) = pending_frequency {
-            if let Err(e) = rig.set_frequency_hz(hz) {
-                error = Some(e.to_string());
-            }
+        if let Some(hz) = pending_frequency
+            && let Err(e) = rig.set_frequency_hz(hz)
+        {
+            error = Some(e.to_string());
         }
         if let Some(mode_setting) = pending_mode {
             let mode = engine::rig_mode_from_setting(&mode_setting);

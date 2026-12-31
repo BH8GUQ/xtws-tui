@@ -10,7 +10,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 pub type ConfigResult<T> = Result<T, Box<dyn Error>>;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct Config {
     #[serde(default)]
     pub station: StationConfig,
@@ -493,25 +493,6 @@ impl Default for UiConfig {
             color_working: default_ui_color_working(),
             color_worked: default_ui_color_worked(),
             color_rx_to_me: default_ui_color_rx_to_me(),
-        }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            station: StationConfig::default(),
-            radio: RadioConfig::default(),
-            frequency: FrequencyConfig::default(),
-            audio: AudioConfig::default(),
-            decode: DecodeConfig::default(),
-            tx: TxConfig::default(),
-            behavior: BehaviorConfig::default(),
-            auto_reply: AutoReplyConfig::default(),
-            reporting: ReportingConfig::default(),
-            logging: LoggingConfig::default(),
-            ui: UiConfig::default(),
-            test: TestConfig::default(),
         }
     }
 }

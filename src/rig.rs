@@ -76,7 +76,8 @@ pub trait RigControl: Send {
     fn set_ptt(&mut self, transmit: bool) -> Result<(), RigError>;
 }
 
-/// In-memory rig used by unit tests and by the TUI's dry-run mode.
+/// In-memory rig used by unit tests.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct MockRig {
     pub frequency_hz: u64,
@@ -86,6 +87,7 @@ pub struct MockRig {
     pub calls: Vec<String>,
 }
 
+#[cfg(test)]
 impl MockRig {
     pub fn new(frequency_hz: u64, mode: RigMode) -> Self {
         Self {
@@ -110,6 +112,7 @@ impl MockRig {
     }
 }
 
+#[cfg(test)]
 impl RigControl for MockRig {
     fn set_frequency_hz(&mut self, frequency_hz: u64) -> Result<(), RigError> {
         self.record(format!("set_freq {frequency_hz}"))?;
@@ -190,8 +193,6 @@ const MAX_REPLY_LINES: usize = 64;
 pub struct RigctldClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
-    host: String,
-    port: u16,
 }
 
 impl RigctldClient {
@@ -216,13 +217,7 @@ impl RigctldClient {
         Ok(Self {
             reader: BufReader::new(stream),
             writer,
-            host: host.into(),
-            port,
         })
-    }
-
-    pub fn endpoint(&self) -> (&str, u16) {
-        (&self.host, self.port)
     }
 
     fn send_command(&mut self, command: &str) -> Result<Vec<String>, RigError> {

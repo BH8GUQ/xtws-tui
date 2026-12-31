@@ -134,11 +134,6 @@ impl QsoStateMachine {
         }
     }
 
-    /// Returns the current target callsign while the station is actively in a QSO.
-    pub fn target_call(&self) -> Option<&str> {
-        self.target.as_ref().map(|t| t.call.as_str())
-    }
-
     /// Returns the active working target only after the station has already sent a reply.
     pub fn working_target_call(&self) -> Option<&str> {
         match self.state {
@@ -277,10 +272,10 @@ impl QsoStateMachine {
 
     /// Consumes decoded FT8 text and updates the internal state machine for the next interaction.
     pub fn on_decode(&mut self, results: &[Decoded], rx_parity: bool, rx_slot: u64) {
-        if let Some(tx_p) = self.tx_parity {
-            if rx_parity == tx_p {
-                return;
-            }
+        if let Some(tx_p) = self.tx_parity
+            && rx_parity == tx_p
+        {
+            return;
         }
 
         // next_action early-returns on the non-TX parity, so an exhausted CQ never
@@ -310,21 +305,19 @@ impl QsoStateMachine {
                 }
                 if !self.manual_cq_active
                     && (self.auto_reply_cq || self.auto_reply_new_grid || self.auto_reply_new_dxcc)
+                    && let Some((call, grid)) = self.best_cq_candidate(results)
                 {
-                    if let Some((call, grid)) = self.best_cq_candidate(results) {
-                        self.target = Some(Target {
-                            call,
-                            grid: Some(grid),
-                            their_snr: None,
-                            my_snr: None,
-                        });
-                        self.state = QsoState::ReplySent;
-                        self.tx_parity = Some(!rx_parity);
-                        self.manual_cq_active = false;
-                        self.retries = 0;
-                        self.start_slot = rx_slot;
-                        return;
-                    }
+                    self.target = Some(Target {
+                        call,
+                        grid: Some(grid),
+                        their_snr: None,
+                        my_snr: None,
+                    });
+                    self.state = QsoState::ReplySent;
+                    self.tx_parity = Some(!rx_parity);
+                    self.manual_cq_active = false;
+                    self.retries = 0;
+                    self.start_slot = rx_slot;
                 }
             }
             QsoState::CqSent => {
@@ -349,46 +342,43 @@ impl QsoStateMachine {
             }
             QsoState::ReportSent => {
                 for d in results {
-                    if let Some((call, snr)) = parse_me_other_rreport(&d.text, &self.my_call) {
-                        if let Some(ref mut t) = self.target {
-                            if t.call == call {
-                                t.my_snr = Some(snr);
-                                self.state = QsoState::Rr73Sent;
-                                self.retries = 0;
-                                return;
-                            }
-                        }
+                    if let Some((call, snr)) = parse_me_other_rreport(&d.text, &self.my_call)
+                        && let Some(ref mut t) = self.target
+                        && t.call == call
+                    {
+                        t.my_snr = Some(snr);
+                        self.state = QsoState::Rr73Sent;
+                        self.retries = 0;
+                        return;
                     }
                 }
             }
             QsoState::ReplySent => {
                 for d in results {
-                    if let Some((call, snr)) = parse_me_other_report(&d.text, &self.my_call) {
-                        if let Some(ref mut t) = self.target {
-                            if t.call == call {
-                                t.my_snr = Some(snr);
-                                t.their_snr = Some(d.snr_db.round() as i32);
-                                self.state = QsoState::RReportSent;
-                                self.retries = 0;
-                                return;
-                            }
-                        }
+                    if let Some((call, snr)) = parse_me_other_report(&d.text, &self.my_call)
+                        && let Some(ref mut t) = self.target
+                        && t.call == call
+                    {
+                        t.my_snr = Some(snr);
+                        t.their_snr = Some(d.snr_db.round() as i32);
+                        self.state = QsoState::RReportSent;
+                        self.retries = 0;
+                        return;
                     }
                 }
             }
             QsoState::RReportSent => {
                 for d in results {
-                    if let Some(call) = parse_me_other_with(&d.text, &self.my_call, "RR73") {
-                        if self
+                    if let Some(call) = parse_me_other_with(&d.text, &self.my_call, "RR73")
+                        && self
                             .target
                             .as_ref()
                             .map(|t| t.call == call)
                             .unwrap_or(false)
-                        {
-                            self.state = QsoState::Send73;
-                            self.retries = 0;
-                            return;
-                        }
+                    {
+                        self.state = QsoState::Send73;
+                        self.retries = 0;
+                        return;
                     }
                 }
             }

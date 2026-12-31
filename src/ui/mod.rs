@@ -75,7 +75,6 @@ pub struct UiState {
     pub left_cursor: usize,
     pub left_scroll: usize,
     pub right_cursor: usize,
-    pub right_scroll: usize,
     pub focus: Focus,
     pub my_call: String,
     pub pending: Option<(String, u64)>,
@@ -85,7 +84,6 @@ pub struct UiState {
     pub should_quit: bool,
     pub screen: Screen,
     pub rig: RigView,
-    pub ptt_on: bool,
     pub auto_enabled: bool,
     pub auto_last_decision: Option<String>,
     pub status_message: Option<String>,
@@ -101,7 +99,6 @@ impl UiState {
             left_cursor: 0,
             left_scroll: 0,
             right_cursor: 0,
-            right_scroll: 0,
             focus: Focus::Left,
             my_call,
             pending: None,
@@ -124,7 +121,6 @@ impl UiState {
                 input: None,
                 last_error: None,
             },
-            ptt_on: false,
             auto_enabled: config.behavior.auto_operator,
             auto_last_decision: None,
             status_message: None,
@@ -149,7 +145,6 @@ impl UiState {
     }
 
     pub fn set_right_lines(&mut self, raw: Vec<(String, Option<DecodeTag>, Option<u64>)>) {
-        let at_bottom = self.right_cursor + 1 >= self.right_lines.len();
         self.right_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
@@ -159,7 +154,6 @@ impl UiState {
                 slot_index,
             })
             .collect();
-        self.right_cursor = clamp_cursor(&self.right_lines, at_bottom, self.right_cursor);
         self.render_gen += 1;
     }
 }
@@ -206,11 +200,11 @@ pub fn run_tui(
         if quit {
             break Ok(());
         }
-        if event::poll(tick)? {
-            if let event::Event::Key(key) = event::read()? {
-                let mut guard = state.lock().unwrap();
-                handle_key(&mut guard, &mut terminal, key);
-            }
+        if event::poll(tick)?
+            && let event::Event::Key(key) = event::read()?
+        {
+            let mut guard = state.lock().unwrap();
+            handle_key(&mut guard, &mut terminal, key);
         }
     };
 
@@ -255,14 +249,14 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
         KeyCode::Up => move_selection(state, true),
         KeyCode::Down => move_selection(state, false),
         KeyCode::Enter if state.focus == Focus::Left => {
-            if let Some(line) = state.left_lines.get(state.left_cursor) {
-                if let (Some(call), Some(slot)) = (
+            if let Some(line) = state.left_lines.get(state.left_cursor)
+                && let (Some(call), Some(slot)) = (
                     feed::extract_reply_call_from_line(&line.text, &state.my_call),
                     line.slot_index,
-                ) {
-                    state.pending = Some((call.clone(), slot));
-                    state.status_message = Some(format!("queued reply to {call}"));
-                }
+                )
+            {
+                state.pending = Some((call.clone(), slot));
+                state.status_message = Some(format!("queued reply to {call}"));
             }
         }
         KeyCode::Char('c') => {

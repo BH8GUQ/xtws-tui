@@ -227,14 +227,14 @@ pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
 
 fn parse_color(text: &str) -> Color {
     let trimmed = text.trim().trim_start_matches('#');
-    if trimmed.len() == 6 {
-        if let Ok(value) = u32::from_str_radix(trimmed, 16) {
-            return Color::Rgb(
-                (value >> 16) as u8,
-                ((value >> 8) & 0xff) as u8,
-                (value & 0xff) as u8,
-            );
-        }
+    if trimmed.len() == 6
+        && let Ok(value) = u32::from_str_radix(trimmed, 16)
+    {
+        return Color::Rgb(
+            (value >> 16) as u8,
+            ((value >> 8) & 0xff) as u8,
+            (value & 0xff) as u8,
+        );
     }
     match text.to_ascii_lowercase().as_str() {
         "cyan" => Color::Cyan,

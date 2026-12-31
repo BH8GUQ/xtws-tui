@@ -230,17 +230,17 @@ pub fn handle_key(
         KeyCode::PageUp => settings.change_category(-1),
         KeyCode::PageDown | KeyCode::Tab => settings.change_category(1),
         KeyCode::Left => {
-            if let Some(field) = settings.selected_field() {
-                if adjust(&mut settings.config, field, -1) {
-                    settings.dirty = true;
-                }
+            if let Some(field) = settings.selected_field()
+                && adjust(&mut settings.config, field, -1)
+            {
+                settings.dirty = true;
             }
         }
         KeyCode::Right => {
-            if let Some(field) = settings.selected_field() {
-                if adjust(&mut settings.config, field, 1) {
-                    settings.dirty = true;
-                }
+            if let Some(field) = settings.selected_field()
+                && adjust(&mut settings.config, field, 1)
+            {
+                settings.dirty = true;
             }
         }
         KeyCode::Enter => {
