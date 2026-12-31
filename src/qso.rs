@@ -145,6 +145,35 @@ impl QsoStateMachine {
         }
     }
 
+    /// Index of the currently active WSJT-X TX slot (0 = TX1 .. 5 = TX6 CQ).
+    pub fn active_tx_slot(&self) -> usize {
+        match self.state {
+            QsoState::Idle => 5,
+            QsoState::CqSent => 5,
+            QsoState::ReplySent => 0,
+            QsoState::ReportSent => 1,
+            QsoState::RReportSent => 2,
+            QsoState::Rr73Sent => 3,
+            QsoState::Send73 => 4,
+        }
+    }
+
+    pub fn target_call(&self) -> Option<&str> {
+        self.target.as_ref().map(|t| t.call.as_str())
+    }
+
+    pub fn target_grid(&self) -> Option<&str> {
+        self.target.as_ref().and_then(|t| t.grid.as_deref())
+    }
+
+    pub fn their_snr(&self) -> Option<i32> {
+        self.target.as_ref().and_then(|t| t.their_snr)
+    }
+
+    pub fn my_snr(&self) -> Option<i32> {
+        self.target.as_ref().and_then(|t| t.my_snr)
+    }
+
     /// Starts a manual QSO against the provided station on the given receive slot.
     pub fn start_manual_qso(
         &mut self,

@@ -105,25 +105,39 @@ fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCon
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Builds the six standard FT8 message slots shown in the TX pane.
+/// Builds the six WSJT-X message slots: TX1-TX5 QSO sequence, TX6 CQ.
 pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
     let my_call = &state.my_call;
     let my_grid = &state.my_grid;
-    let mut messages = vec![(String::from("TX1"), format!("CQ {my_call} {my_grid}"))];
+    let cq = format!("CQ {my_call} {my_grid}");
+    let mut messages = Vec::with_capacity(TX_SLOT_COUNT);
     match &state.dx_call {
         Some(call) => {
-            messages.push((String::from("TX2"), format!("{call} {my_call} {my_grid}")));
-            messages.push((String::from("TX3"), format!("{call} {my_call} -10")));
-            messages.push((String::from("TX4"), format!("{call} {my_call} R-10")));
+            messages.push((String::from("TX1"), format!("{call} {my_call} {my_grid}")));
+            messages.push((
+                String::from("TX2"),
+                format!("{call} {my_call} {}", state.dx_report.unwrap_or(-10)),
+            ));
+            messages.push((
+                String::from("TX3"),
+                format!("{call} {my_call} R{}", state.dx_rreport.unwrap_or(-10)),
+            ));
+            messages.push((String::from("TX4"), format!("{call} {my_call} RR73")));
             messages.push((String::from("TX5"), format!("{call} {my_call} 73")));
-            messages.push((String::from("TX6"), format!("{call} {my_call} RR73")));
         }
         None => {
-            for index in 2..=TX_SLOT_COUNT {
-                messages.push((format!("TX{index}"), format!("<call> {my_call} ...")));
-            }
+            let placeholder = state.dx_grid.as_deref().unwrap_or("....");
+            messages.push((
+                String::from("TX1"),
+                format!("<call> {my_call} {placeholder}"),
+            ));
+            messages.push((String::from("TX2"), format!("<call> {my_call} -10")));
+            messages.push((String::from("TX3"), format!("<call> {my_call} R-10")));
+            messages.push((String::from("TX4"), format!("<call> {my_call} RR73")));
+            messages.push((String::from("TX5"), format!("<call> {my_call} 73")));
         }
     }
+    messages.push((String::from("TX6"), cq));
     messages
 }
 
@@ -177,7 +191,7 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            t(zh, "   (↑↓ / click to select)", "   (↑↓ / 点击选择)"),
+            t(zh, "   (↑↓ select, Enter send)", "   (↑↓ 选择，Enter 发射)"),
             Style::default().fg(Color::DarkGray),
         ),
     ]);
@@ -511,6 +525,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     if in_rect(hits.tx_list, column, row) {
         let slot = ((row - hits.tx_list.y) as usize).min(TX_SLOT_COUNT - 1);
         state.tx_slot = slot;
+        state.tx_slot_manual = true;
         state.focus = Focus::Tx;
         state.status_message = Some(format!(
             "{} TX{}",
@@ -620,11 +635,18 @@ mod tests {
         state.my_grid = "OM89".into();
         let idle = tx_slot_messages(&state);
         assert_eq!(idle.len(), 6);
-        assert!(idle[0].1.starts_with("CQ BH8GUQ"));
+        assert!(idle[5].1.starts_with("CQ BH8GUQ"));
+        assert!(idle[0].1.contains("<call>"));
         state.dx_call = Some("JA1ABC".into());
+        state.dx_report = Some(-7);
+        state.dx_rreport = Some(-5);
         let active = tx_slot_messages(&state);
-        assert_eq!(active[1].1, "JA1ABC BH8GUQ OM89");
-        assert!(active[5].1.ends_with("RR73"));
+        assert_eq!(active[0].1, "JA1ABC BH8GUQ OM89");
+        assert_eq!(active[1].1, "JA1ABC BH8GUQ -7");
+        assert_eq!(active[2].1, "JA1ABC BH8GUQ R-5");
+        assert!(active[3].1.ends_with("RR73"));
+        assert!(active[4].1.ends_with("73"));
+        assert!(active[5].1.starts_with("CQ"));
     }
 
     #[test]

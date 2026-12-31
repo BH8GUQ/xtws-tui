@@ -191,6 +191,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let mut last_right_slot: Option<u64> = None;
     let mut last_sm_cq = false;
     let mut skip_decode_slot: Option<u64> = None;
+    let mut last_qso_state = String::new();
+    let min_tx_seconds = tx_min_seconds(&config);
     let (lotw_tx, lotw_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
     if !wait_until_next_slot_boundary(slot, &shutdown) {
@@ -204,8 +206,119 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             break;
         }
 
-        if !wait_until_next_slot_boundary(slot, &shutdown) {
-            break;
+        match wait_for_slot_or_manual(slot, &state, &shutdown, min_tx_seconds) {
+            SlotWake::Boundary => {}
+            SlotWake::Shutdown => break,
+            SlotWake::Manual => {
+                let now = SystemTime::now();
+                let index = modem::slot_index_for_time(now, slot);
+                let parity = modem::slot_parity_for_time(now, slot);
+                let (tx_enabled, tx_power) = state
+                    .lock()
+                    .map(|guard| (guard.tx_enabled, guard.tx_power_percent))
+                    .unwrap_or((true, 50));
+                let remaining = remaining_slot_seconds(slot);
+                if let Some(text) = take_state_flag(&state, |guard| guard.pending_tx.take()) {
+                    if tx_enabled && remaining >= min_tx_seconds {
+                        if let Ok(mut guard) = state.lock() {
+                            guard.tx_active = true;
+                        }
+                        let played = play_transmit_message(
+                            &audio_io, &rig, &config, &text, tx_power, &shutdown,
+                        );
+                        if let Ok(mut guard) = state.lock() {
+                            guard.tx_active = false;
+                        }
+                        match played {
+                            Ok(()) => {
+                                TxRecorder {
+                                    run_log: &mut run_log_store,
+                                    right_lines: &mut right_lines,
+                                    last_right_slot: &mut last_right_slot,
+                                    state: &state,
+                                    freq_mhz,
+                                    mode: &mode_for_ui,
+                                    mem_lines,
+                                }
+                                .record(
+                                    index,
+                                    parity,
+                                    tx_audio_hz,
+                                    &text,
+                                );
+                                skip_decode_slot = Some(index);
+                                let _ = capture.take();
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.status_message = Some(format!("manual TX: {text}"));
+                                }
+                            }
+                            Err(error) => eprintln!("manual transmit failed: {error}"),
+                        }
+                    } else if let Ok(mut guard) = state.lock() {
+                        guard.status_message = Some(format!("too late to send this slot: {text}"));
+                    }
+                    continue;
+                }
+                let pending = {
+                    match state.lock() {
+                        Ok(mut guard) => (
+                            guard.pending.take(),
+                            guard.pending_cq,
+                            guard.dx_grid.clone(),
+                        ),
+                        Err(_) => break,
+                    }
+                };
+                if let Some((call, _old_slot)) = pending.0 {
+                    qso.start_manual_qso(call, pending.2, !parity, index);
+                    sync_qso_to_ui(&state, &qso, &mut last_qso_state);
+                    if tx_enabled
+                        && remaining >= min_tx_seconds
+                        && let Some(action @ qso::Action::Transmit { .. }) =
+                            qso.next_action_if(tx_enabled, parity)
+                    {
+                        let text = match &action {
+                            qso::Action::Transmit { text } => text.clone(),
+                            qso::Action::Receive => String::new(),
+                        };
+                        if let Ok(mut guard) = state.lock() {
+                            guard.tx_active = true;
+                        }
+                        let played = play_transmit_message(
+                            &audio_io, &rig, &config, &text, tx_power, &shutdown,
+                        );
+                        if let Ok(mut guard) = state.lock() {
+                            guard.tx_active = false;
+                        }
+                        match played {
+                            Ok(()) => {
+                                qso.on_tx_played(&action, parity);
+                                TxRecorder {
+                                    run_log: &mut run_log_store,
+                                    right_lines: &mut right_lines,
+                                    last_right_slot: &mut last_right_slot,
+                                    state: &state,
+                                    freq_mhz,
+                                    mode: &mode_for_ui,
+                                    mem_lines,
+                                }
+                                .record(
+                                    index,
+                                    parity,
+                                    tx_audio_hz,
+                                    &text,
+                                );
+                                skip_decode_slot = Some(index);
+                                let _ = capture.take();
+                            }
+                            Err(error) => eprintln!("manual transmit failed: {error}"),
+                        }
+                    }
+                    sync_qso_to_ui(&state, &qso, &mut last_qso_state);
+                    continue;
+                }
+                continue;
+            }
         }
 
         let now = SystemTime::now();
@@ -240,6 +353,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         if !tx_slot_was_ours && pcm.len() >= expected_len * 3 / 4 {
             let results = decoder.decode(&pcm);
             qso.on_decode(&results, prev_parity, prev_index);
+            if !auto_mode_enabled(&state) && qso.state_name() == "CQ" && !qso.is_manual_cq_active()
+            {
+                qso.stop_manual_cq();
+            }
+            sync_qso_to_ui(&state, &qso, &mut last_qso_state);
             if auto_mode_enabled(&state) && qso.state_name() == "Idle" && !qso.is_manual_cq_active()
             {
                 let candidates = auto_reply::extract_cq_candidates(&results, &my_call);
@@ -267,6 +385,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                     if let Some(selected) = &outcome.selected {
                         if let Ok(mut ui_guard) = state.lock() {
                             ui_guard.dx_call = Some(selected.candidate.call.clone());
+                            ui_guard.dx_grid = Some(selected.candidate.grid.clone());
                         }
                         qso.start_manual_qso(
                             selected.candidate.call.clone(),
@@ -274,6 +393,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                             prev_parity,
                             prev_index,
                         );
+                        sync_qso_to_ui(&state, &qso, &mut last_qso_state);
                     }
                 }
             }
@@ -368,11 +488,12 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             let mut s = state.lock().unwrap();
             let pending_reply = s.pending.take();
             let desired_cq = s.pending_cq;
-            (pending_reply, desired_cq)
+            let grid = s.dx_grid.clone();
+            (pending_reply, desired_cq, grid)
         };
         let mut cq_intent = pending.1;
         if let Some((call, _old_slot)) = pending.0 {
-            qso.start_manual_qso(call, None, !parity, index);
+            qso.start_manual_qso(call, pending.2, !parity, index);
             cq_intent = false;
         }
         let manual_cq_slot_parity = config.behavior.cq_slot == 1;
@@ -381,6 +502,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         } else if !cq_intent && qso.is_manual_cq_active() {
             qso.stop_manual_cq();
         }
+        sync_qso_to_ui(&state, &qso, &mut last_qso_state);
         let lotw_intent = state
             .lock()
             .ok()
@@ -411,7 +533,40 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             .lock()
             .map(|guard| (guard.tx_enabled, guard.tx_power_percent))
             .unwrap_or((true, 50));
-        if let Some(action @ qso::Action::Transmit { .. }) = qso.next_action_if(tx_enabled, parity)
+        let boundary_manual = take_state_flag(&state, |guard| guard.pending_tx.take());
+        if let Some(text) = boundary_manual {
+            let remaining = remaining_slot_seconds(slot);
+            if tx_enabled && remaining >= min_tx_seconds {
+                if let Ok(mut guard) = state.lock() {
+                    guard.tx_active = true;
+                }
+                let played =
+                    play_transmit_message(&audio_io, &rig, &config, &text, tx_power, &shutdown);
+                if let Ok(mut guard) = state.lock() {
+                    guard.tx_active = false;
+                }
+                match played {
+                    Ok(()) => {
+                        TxRecorder {
+                            run_log: &mut run_log_store,
+                            right_lines: &mut right_lines,
+                            last_right_slot: &mut last_right_slot,
+                            state: &state,
+                            freq_mhz,
+                            mode: &mode_for_ui,
+                            mem_lines,
+                        }
+                        .record(index, parity, tx_audio_hz, &text);
+                        skip_decode_slot = Some(index);
+                        let _ = capture.take();
+                    }
+                    Err(error) => eprintln!("manual transmit failed: {error}"),
+                }
+            } else if let Ok(mut guard) = state.lock() {
+                guard.status_message = Some(format!("too late to send this slot: {text}"));
+            }
+        } else if let Some(action @ qso::Action::Transmit { .. }) =
+            qso.next_action_if(tx_enabled, parity)
         {
             let text = match &action {
                 qso::Action::Transmit { text } => text.clone(),
@@ -440,6 +595,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                     .record(index, parity, tx_audio_hz, &text);
                     skip_decode_slot = Some(index);
                     let _ = capture.take();
+                    sync_qso_to_ui(&state, &qso, &mut last_qso_state);
                 }
                 Err(error) => {
                     eprintln!("transmit failed: {error}");
@@ -482,6 +638,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             }
         }
 
+        sync_qso_to_ui(&state, &qso, &mut last_qso_state);
         sync_cq_to_ui(&state, qso.is_manual_cq_active(), &mut last_sm_cq);
     }
 
@@ -690,6 +847,109 @@ fn rig_poll_loop(
         }
         thread::sleep(poll_interval);
     }
+}
+
+enum SlotWake {
+    Boundary,
+    Manual,
+    Shutdown,
+}
+
+fn remaining_slot_seconds(slot: Duration) -> f64 {
+    let rem = modem::time_until_next_boundary(SystemTime::now(), slot);
+    if rem.is_zero() {
+        slot.as_secs_f64()
+    } else {
+        rem.as_secs_f64()
+    }
+}
+
+fn tx_min_seconds(config: &config::Config) -> f64 {
+    let (frame, delay) = if config.frequency.protocol.eq_ignore_ascii_case("FT4") {
+        (5.76, config.tx.ft4_start_delay_seconds as f64)
+    } else {
+        (12.64, config.tx.ft8_start_delay_seconds as f64)
+    };
+    frame + delay.max(0.0) + 0.45
+}
+
+fn wait_for_slot_or_manual(
+    slot: Duration,
+    state: &Arc<Mutex<ui::UiState>>,
+    shutdown: &Arc<AtomicBool>,
+    min_tx_seconds: f64,
+) -> SlotWake {
+    let wait = modem::time_until_next_boundary(SystemTime::now(), slot);
+    if wait.is_zero() {
+        return if shutdown.load(Ordering::Relaxed) {
+            SlotWake::Shutdown
+        } else {
+            SlotWake::Boundary
+        };
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        if shutdown.load(Ordering::Relaxed) {
+            return SlotWake::Shutdown;
+        }
+        let remaining = remaining_slot_seconds(slot);
+        let has_manual = state
+            .lock()
+            .map(|guard| guard.pending_tx.is_some() || guard.pending.is_some())
+            .unwrap_or(false);
+        if has_manual && remaining >= min_tx_seconds {
+            return SlotWake::Manual;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(left.min(Duration::from_millis(10)));
+    }
+    if shutdown.load(Ordering::Relaxed) {
+        SlotWake::Shutdown
+    } else {
+        SlotWake::Boundary
+    }
+}
+
+fn sync_qso_to_ui(
+    state: &Arc<Mutex<ui::UiState>>,
+    qso: &qso::QsoStateMachine,
+    last_state: &mut String,
+) {
+    let name = qso.state_name().to_string();
+    let changed = name != *last_state;
+    let slot = qso.active_tx_slot();
+    let dx = qso.target_call().map(str::to_string);
+    let grid = qso.target_grid().map(str::to_string);
+    let report = qso.their_snr();
+    let rreport = qso.my_snr();
+    if let Ok(mut guard) = state.lock() {
+        if changed || !guard.tx_slot_manual {
+            guard.tx_slot = slot;
+        }
+        if changed {
+            guard.tx_slot_manual = false;
+        }
+        if let Some(call) = dx {
+            guard.dx_call = Some(call);
+        }
+        if let Some(grid) = grid {
+            guard.dx_grid = Some(grid);
+        }
+        if let Some(value) = report {
+            guard.dx_report = Some(value);
+        }
+        if let Some(value) = rreport {
+            guard.dx_rreport = Some(value);
+        }
+    }
+    *last_state = name;
+}
+
+fn take_state_flag(
+    state: &Arc<Mutex<ui::UiState>>,
+    pick: impl FnOnce(&mut ui::UiState) -> Option<String>,
+) -> Option<String> {
+    state.lock().ok().and_then(|mut guard| pick(&mut guard))
 }
 
 /// Resamples PCM samples from one sample rate to another using linear interpolation.

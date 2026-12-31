@@ -113,6 +113,11 @@ pub struct UiState {
     pub my_call: String,
     pub my_grid: String,
     pub dx_call: Option<String>,
+    pub dx_grid: Option<String>,
+    pub dx_report: Option<i32>,
+    pub dx_rreport: Option<i32>,
+    pub pending_tx: Option<String>,
+    pub tx_slot_manual: bool,
     pub tx_slot: usize,
     pub hit_rects: HitRects,
     pub pending: Option<(String, u64)>,
@@ -150,6 +155,11 @@ impl UiState {
             my_call,
             my_grid: config.station.grid.clone(),
             dx_call: None,
+            dx_grid: None,
+            dx_report: None,
+            dx_rreport: None,
+            pending_tx: None,
+            tx_slot_manual: false,
             tx_slot: 0,
             hit_rects: HitRects::default(),
             pending: None,
@@ -195,7 +205,7 @@ impl UiState {
         self.left_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
-                selectable: !text.starts_with("---"),
+                selectable: true,
                 text,
                 tag,
                 slot_index,
@@ -209,7 +219,7 @@ impl UiState {
         self.right_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
-                selectable: !text.starts_with("---"),
+                selectable: true,
                 text,
                 tag,
                 slot_index,
@@ -418,6 +428,10 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             {
                 state.pending = Some((call.clone(), slot));
                 state.dx_call = Some(call.clone());
+                state.dx_grid = feed::extract_grid_from_line(&line.text);
+                state.tx_slot = 0;
+                state.tx_slot_manual = false;
+                state.auto_enabled = false;
                 state.status_message = Some(format!(
                     "{} {call}",
                     t(
@@ -428,8 +442,28 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                 ));
             }
         }
+        KeyCode::Enter if state.focus == Focus::Tx => {
+            let messages = dashboard::tx_slot_messages(state);
+            if let Some((_, text)) = messages.get(state.tx_slot) {
+                let slot_label = format!("TX{}", state.tx_slot + 1);
+                state.pending_tx = Some(text.clone());
+                state.tx_slot_manual = true;
+                state.auto_enabled = false;
+                state.status_message = Some(format!(
+                    "{} {slot_label}: {text}",
+                    t(
+                        state.settings.config.ui.is_chinese(),
+                        "manual TX queued",
+                        "已排队手动发射"
+                    )
+                ));
+            }
+        }
         KeyCode::Char('c') => {
             state.pending_cq = !state.pending_cq;
+            if state.pending_cq {
+                state.auto_enabled = false;
+            }
             state.status_message = Some(format!(
                 "{} {}",
                 t(state.settings.config.ui.is_chinese(), "CQ", "CQ"),
@@ -619,6 +653,7 @@ fn move_selection(state: &mut UiState, upward: bool) {
         } else {
             (state.tx_slot + 1).min(TX_SLOTS - 1)
         };
+        state.tx_slot_manual = true;
         return;
     }
     let len = state.left_lines.len();
@@ -1198,9 +1233,11 @@ mod tests {
         ]);
         state.left_cursor = 0;
         move_selection(&mut state, false);
+        assert_eq!(state.left_cursor, 1);
+        move_selection(&mut state, false);
         assert_eq!(state.left_cursor, 2);
         move_selection(&mut state, true);
-        assert_eq!(state.left_cursor, 0);
+        assert_eq!(state.left_cursor, 1);
     }
 
     #[test]

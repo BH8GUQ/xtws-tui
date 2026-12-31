@@ -143,6 +143,15 @@ pub fn extract_reply_call_from_line(line: &str, my_call: &str) -> Option<String>
     Some(call.to_string())
 }
 
+/// Extracts the first Maidenhead grid square from a decoded line, if present.
+pub fn extract_grid_from_line(line: &str) -> Option<String> {
+    let after = line.split('~').nth(1).unwrap_or(line);
+    after
+        .split_whitespace()
+        .find(|token| is_maidenhead_grid(token))
+        .map(|token| token.to_ascii_uppercase())
+}
+
 fn is_cq_modifier(token: &str) -> bool {
     matches!(token, "CQ" | "DX" | "NA" | "EU" | "AS" | "AF" | "SA" | "OC")
 }
