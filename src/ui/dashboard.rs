@@ -664,6 +664,7 @@ fn in_rect(rect: Rect, column: u16, row: u16) -> bool {
         && row < rect.y + rect.height
 }
 
+/// // 将语义标签映射为经终端能力降级后的颜色。
 pub fn color_from_key(key: ColorKey, ui_config: &UiConfig) -> Color {
     let text = match key {
         ColorKey::NewCall => &ui_config.color_new_call,

@@ -434,6 +434,7 @@ pub struct CaptureStream {
 }
 
 impl CaptureStream {
+    /// // 取出并清空当前缓冲的采集样本。
     pub fn take(&self) -> Vec<i16> {
         let mut b = self.buffer.lock().unwrap();
         std::mem::take(&mut *b)

@@ -270,6 +270,7 @@ pub fn format_record(fields: &[(String, String)]) -> String {
     )
 }
 
+/// // 日志页按键处理：翻页、过滤、导出与 LoTW 意图。
 pub fn handle_key(
     state: &mut UiState,
     _terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,

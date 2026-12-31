@@ -1,3 +1,8 @@
+//! 运行日志、QSO 日志与已通联记录。
+//!
+//! 运行日志按日保存解码/发射事件；QSO 日志按日追加 ADIF 记录；
+//! WorkedLog 维护已通联呼号或网格集合，并在写入文件后才更新内存。
+
 use mfsk_core::msg::decoded::Decoded;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -10,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // This module persists each decoded or transmitted slot into a day-based log and
 // keeps a bounded in-memory buffer for UI inspection and debugging.
 
+/// // 按日写入并保留最近 N 天的运行日志。
 pub struct RunLog {
     dir: PathBuf,
     keep_days: u32,
@@ -20,6 +26,7 @@ pub struct RunLog {
 }
 
 impl RunLog {
+    /// // 创建日志目录并清理超过保留天数的旧日志。
     pub fn new_with_slot_secs(
         dir: PathBuf,
         keep_days: u32,
@@ -40,6 +47,7 @@ impl RunLog {
         Ok(log)
     }
 
+    /// // 记录一条接收解码事件。
     pub fn append_decode(
         &mut self,
         slot_index: u64,
@@ -53,6 +61,7 @@ impl RunLog {
         self.push(slot_index, parity, &body)
     }
 
+    /// // 记录一次发射事件。
     pub fn append_tx(
         &mut self,
         slot_index: u64,
@@ -67,6 +76,7 @@ impl RunLog {
         )
     }
 
+    /// // 记录一次自动决策或系统事件。
     pub fn append_event(
         &mut self,
         slot_index: u64,
@@ -230,6 +240,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 // Contacts are stored per day in .adi files, with timestamp conversion and cleanup
 // logic provided here so higher-level code can focus on QSO flow.
 
+/// // 写入 ADIF 的单条通联记录。
 pub struct QsoRecord {
     pub call: String,
     pub gridsquare: Option<String>,
@@ -242,6 +253,7 @@ pub struct QsoRecord {
     pub station_callsign: String,
 }
 
+/// // 管理按日生成的 ADIF QSO 日志文件。
 pub struct QsoLog {
     dir: PathBuf,
     keep_days: u32,
@@ -262,6 +274,7 @@ impl QsoLog {
         Ok(log)
     }
 
+    /// // 追加一条 ADIF 记录并清理过期日志。
     pub fn append(&mut self, rec: &QsoRecord) -> std::io::Result<()> {
         let today = day_number(SystemTime::now());
         if today != self.last_purge_day {
@@ -318,6 +331,7 @@ impl QsoLog {
     }
 }
 
+/// // 将时隙序号换算为 ADIF 的日期与 UTC 时间。
 pub fn slot_to_adif_dt(slot: u64, slot_secs: f64) -> (String, String) {
     let secs = (slot as f64 * slot_secs) as u64;
     let days = secs / 86_400;
@@ -348,12 +362,14 @@ fn parse_qso_day_from_path(path: &Path) -> Option<u32> {
 // The set is stored in text files so it survives restarts while still being fast to
 // query during QSO state evaluation and UI labeling.
 
+/// // 已通联呼号或网格的集合及其持久化文件。
 pub struct WorkedLog {
     path: PathBuf,
     set: HashSet<String>,
 }
 
 impl WorkedLog {
+    /// // 读取已通联记录，统一为大写并忽略空行。
     pub fn load(path: PathBuf) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -371,6 +387,7 @@ impl WorkedLog {
         Ok(Self { path, set })
     }
 
+    /// // 归一化后写入集合与文件，文件成功后才更新内存。
     pub fn insert(&mut self, call: &str) -> std::io::Result<()> {
         let normalized = call.trim().to_uppercase();
         if normalized.is_empty() {

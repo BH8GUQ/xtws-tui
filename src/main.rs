@@ -967,6 +967,7 @@ fn remaining_slot_seconds(slot: Duration) -> f64 {
     }
 }
 
+/// // 返回发送一帧并预留 PTT 与音频延迟所需的最短时隙时间。
 fn tx_min_seconds(config: &config::Config) -> f64 {
     let (frame, delay) = if config.frequency.protocol.eq_ignore_ascii_case("FT4") {
         (5.76, config.tx.ft4_start_delay_seconds as f64)
@@ -976,6 +977,7 @@ fn tx_min_seconds(config: &config::Config) -> f64 {
     frame + delay.max(0.0) + 0.45
 }
 
+/// // 等待下一个时隙边界，或在手动消息仍能完整发出时提前唤醒。
 fn wait_for_slot_or_manual(
     slot: Duration,
     state: &Arc<Mutex<ui::UiState>>,
@@ -1013,6 +1015,7 @@ fn wait_for_slot_or_manual(
     }
 }
 
+/// // 将状态机的当前发射槽、对方呼号网格与信号报告同步到界面状态。
 fn sync_qso_to_ui(
     state: &Arc<Mutex<ui::UiState>>,
     qso: &qso::QsoStateMachine,
@@ -1094,6 +1097,7 @@ fn normalize_pcm(pcm: &mut [i16]) {
     }
 }
 
+/// // 对输入音频做高通与峰值归一化，降低削波和低频噪声影响。
 fn condition_pcm(pcm: &mut [i16]) {
     highpass_pcm(pcm, 80.0);
     normalize_pcm(pcm);

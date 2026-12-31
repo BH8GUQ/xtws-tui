@@ -146,6 +146,7 @@ pub fn evaluate_with_script(
     AutoReplyOutcome { ranked, selected }
 }
 
+/// // 汇总内置规则、前缀/条件规则与距离加权得到单个候选分数。
 fn score_candidate(
     config: &AutoReplyConfig,
     candidate: &DecodeCandidate,
@@ -223,6 +224,7 @@ fn score_candidate(
 
 const FLOAT_EQ_EPS: f64 = 1e-3;
 
+/// // 判断一条条件规则是否匹配候选。
 fn script_rule_matches(
     rule: &crate::config::ScriptRule,
     candidate: &DecodeCandidate,
@@ -291,6 +293,7 @@ fn script_rule_matches(
     }
 }
 
+/// // 将 4/6/8 位 Maidenhead 网格转换为纬度与经度。
 fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
     if !grid.is_ascii() {
         return None;

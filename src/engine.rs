@@ -67,11 +67,13 @@ impl RigHandle {
         Self { sender }
     }
 
+    /// // 请求电台切换到指定频率。
     pub fn set_frequency_hz(&self, frequency_hz: u64) -> Result<(), RigError> {
         self.request(RigRequestKind::SetFrequency(frequency_hz))
             .map(|_| ())
     }
 
+    /// // 查询电台当前频率。
     pub fn frequency_hz(&self) -> Result<u64, RigError> {
         match self.request(RigRequestKind::Frequency)? {
             RigReply::Frequency(hz) => Ok(hz),
@@ -83,6 +85,7 @@ impl RigHandle {
         self.request(RigRequestKind::SetMode(mode)).map(|_| ())
     }
 
+    /// // 查询电台当前工作模式。
     pub fn mode(&self) -> Result<RigMode, RigError> {
         match self.request(RigRequestKind::Mode)? {
             RigReply::Mode(mode) => Ok(mode),
@@ -90,6 +93,7 @@ impl RigHandle {
         }
     }
 
+    /// // 请求电台按下或释放 PTT。
     pub fn set_ptt(&self, transmit: bool) -> Result<(), RigError> {
         self.request(RigRequestKind::SetPtt(transmit)).map(|_| ())
     }

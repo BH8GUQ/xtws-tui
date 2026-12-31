@@ -126,6 +126,7 @@ impl SettingsState {
         }
     }
 
+    /// // 返回当前分类下可见的字段列表，动态包含规则条目。
     pub fn fields(&self) -> Vec<Field> {
         match self.category {
             0 => vec![Field::Callsign, Field::Grid, Field::IaruRegion],
@@ -258,6 +259,7 @@ impl SettingsState {
     }
 }
 
+/// // 设置页按键处理：切块、选字段、编辑与即时保存。
 pub fn handle_key(
     state: &mut UiState,
     _terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -734,6 +736,7 @@ fn cycle(current: &str, options: &[&str]) -> String {
     }
 }
 
+/// // 用左右键调整数值、循环枚举或切换布尔字段。
 fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
     const COLOR_CHOICES: [&str; 17] = [
         "green",
@@ -926,6 +929,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
     true
 }
 
+/// // 解析文本输入并写入对应配置字段，非法输入返回错误。
 pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), String> {
     let trimmed = text.trim();
     let parse_u32 = |value: &str| {

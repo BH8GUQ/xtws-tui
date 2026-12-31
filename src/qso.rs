@@ -505,6 +505,7 @@ pub fn is_valid_callsign(call: &str) -> bool {
     has_alpha && has_digit
 }
 
+/// // 解析 CQ 消息并返回呼号与网格，支持 CQ DX/BY/TEST/POTA 等修饰词。
 pub fn parse_cq(text: &str) -> Option<(String, String)> {
     let p: Vec<&str> = text.split_whitespace().collect();
     if p.len() < 3 || !p[0].eq_ignore_ascii_case("CQ") {

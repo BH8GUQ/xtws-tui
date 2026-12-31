@@ -43,6 +43,7 @@ impl SlotDecoder {
         }
     }
 
+    /// // 按当前协议解码一个时隙的 PCM 音频。
     pub fn decode(&mut self, audio: &[i16]) -> Vec<Decoded> {
         match self {
             Self::Ft8(decoder) => decode_ft8_slot(decoder, audio),

@@ -255,6 +255,7 @@ fn clamp_cursor(lines: &[UiLine], at_bottom: bool, current: usize) -> usize {
     current
 }
 
+/// // 终端主循环：初始化界面，按状态变化渲染并分发键盘/鼠标事件。
 pub fn run_tui(
     state: Arc<Mutex<UiState>>,
     feed: UiFeed,
@@ -390,6 +391,7 @@ fn handle_mouse(state: &mut UiState, mouse: MouseEvent) {
     }
 }
 
+/// // 全局按键路由：切屏、退出与各页面的按键分发。
 fn handle_key(
     state: &mut UiState,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -798,6 +800,7 @@ pub fn cycle_rig_mode(state: &mut UiState) {
     ));
 }
 
+/// // 绘制顶栏、按键栏、当前页面、进度条与底部状态。
 fn draw(
     frame: &mut ratatui::Frame,
     state: &mut UiState,
@@ -845,6 +848,7 @@ fn draw(
     draw_footer(frame, chunks[4], state);
 }
 
+/// // 绘制当前 FT8/FT4 时隙的方块进度条。
 fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

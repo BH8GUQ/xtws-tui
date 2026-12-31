@@ -196,6 +196,7 @@ pub struct RigctldClient {
 }
 
 impl RigctldClient {
+    /// // 连接 rigctld 并设置读写超时。
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self, RigError> {
         let address = format!("{host}:{port}");
         let resolved = address
