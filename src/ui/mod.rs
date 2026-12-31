@@ -209,7 +209,7 @@ impl UiState {
         self.left_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
-                selectable: true,
+                selectable: !text.starts_with("---"),
                 text,
                 tag,
                 slot_index,
@@ -223,7 +223,7 @@ impl UiState {
         self.right_lines = raw
             .into_iter()
             .map(|(text, tag, slot_index)| UiLine {
-                selectable: true,
+                selectable: !text.starts_with("---"),
                 text,
                 tag,
                 slot_index,
@@ -1300,11 +1300,9 @@ mod tests {
         ]);
         state.left_cursor = 0;
         move_selection(&mut state, false);
-        assert_eq!(state.left_cursor, 1);
-        move_selection(&mut state, false);
         assert_eq!(state.left_cursor, 2);
         move_selection(&mut state, true);
-        assert_eq!(state.left_cursor, 1);
+        assert_eq!(state.left_cursor, 0);
     }
 
     #[test]

@@ -69,25 +69,20 @@ pub fn format_divider_line(slot_index: u64, freq_mhz: f64, mode: &str) -> String
     )
 }
 
-/// Renders a divider line to exactly `width` columns with the timestamp centered.
+/// Renders a divider line to exactly `width` columns: slot info on the left,
+/// UTC timestamp right-aligned at the far right.
 pub fn render_divider_line(text: &str, width: usize) -> Option<String> {
     let inner = text.strip_prefix("--- ")?.strip_suffix(" ---")?;
     let (info, timestamp) = inner.split_once(" | ")?;
     let left = format!("--- {info} ");
-    let stamp = format!(" {timestamp} ");
+    let stamp = format!(" {timestamp} ---");
     let left_width = left.chars().count();
     let stamp_width = stamp.chars().count();
     if width < left_width + stamp_width + 2 {
         return None;
     }
-    let target = width.saturating_sub(stamp_width) / 2;
-    let pre = target.saturating_sub(left_width);
-    let post = width - left_width - pre - stamp_width;
-    Some(format!(
-        "{left}{}{stamp}{}",
-        "-".repeat(pre),
-        "-".repeat(post)
-    ))
+    let dashes = width - left_width - stamp_width;
+    Some(format!("{left}{}{stamp}", "-".repeat(dashes)))
 }
 
 /// Formats a decoded FT8/FT4 message for display in the receive pane.
@@ -328,11 +323,8 @@ mod tests {
         assert!(ft4.contains("20m FT4 | 00:01:00 UTC"));
         let rendered = render_divider_line(&ft8, 80).unwrap();
         assert_eq!(rendered.chars().count(), 80);
-        let stamp_start = rendered.find(" 00:01:00 UTC ").unwrap();
-        let stamp_end = stamp_start + " 00:01:00 UTC ".len();
-        let center = 40;
-        assert!(stamp_start <= center && center <= stamp_end, "{rendered}");
         assert!(rendered.starts_with("--- 1970-01-01 20m FT8 "));
+        assert!(rendered.ends_with(" 00:01:00 UTC ---"), "{rendered}");
     }
 
     #[test]
