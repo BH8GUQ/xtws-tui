@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
+    pub lotw: LotwConfig,
+    #[serde(default)]
     pub test: TestConfig,
 }
 
@@ -131,6 +133,8 @@ pub struct BehaviorConfig {
     pub auto_reply_new_dxcc: bool,
     #[serde(default)]
     pub reply_to_worked: bool,
+    #[serde(default)]
+    pub auto_cq: bool,
     #[serde(default = "default_cq_slot")]
     pub cq_slot: u8,
     #[serde(default = "default_max_retries")]
@@ -147,6 +151,42 @@ pub struct AutoReplyConfig {
     pub min_score: f32,
     #[serde(default = "default_reply_rules")]
     pub rules: Vec<AutoReplyRule>,
+    #[serde(default)]
+    pub prefix_rules: Vec<PrefixRule>,
+    #[serde(default)]
+    pub distance_weight_enabled: bool,
+    #[serde(default)]
+    pub distance_weight_per_1000km: f32,
+    #[serde(default)]
+    pub script_rules: Vec<ScriptRule>,
+    #[serde(default)]
+    pub script_enabled: bool,
+    #[serde(default)]
+    pub script_path: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct ScriptRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub op: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub delta: f32,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct PrefixRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub prefixes: Vec<String>,
+    #[serde(default)]
+    pub delta: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -205,8 +245,50 @@ pub struct UiConfig {
     pub color_worked: String,
     #[serde(default = "default_ui_color_rx_to_me")]
     pub color_rx_to_me: String,
-    #[serde(default = "default_ui_chinese")]
-    pub chinese: bool,
+    #[serde(default = "default_ui_language")]
+    pub language: String,
+}
+
+impl UiConfig {
+    pub fn is_chinese(&self) -> bool {
+        self.language.eq_ignore_ascii_case("zh")
+    }
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct LotwConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub station_location: String,
+    #[serde(default = "default_lotw_tqsl_path")]
+    pub tqsl_path: String,
+    #[serde(default)]
+    pub auto_upload: bool,
+    #[serde(default)]
+    pub auto_download: bool,
+}
+
+impl Default for LotwConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            username: String::new(),
+            password: String::new(),
+            station_location: String::new(),
+            tqsl_path: default_lotw_tqsl_path(),
+            auto_upload: false,
+            auto_download: false,
+        }
+    }
+}
+
+fn default_lotw_tqsl_path() -> String {
+    "tqsl".into()
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -376,8 +458,8 @@ fn default_ui_color_worked() -> String {
 fn default_ui_color_rx_to_me() -> String {
     "darkgray".into()
 }
-fn default_ui_chinese() -> bool {
-    false
+fn default_ui_language() -> String {
+    "en".into()
 }
 
 impl Default for StationConfig {
@@ -449,6 +531,7 @@ impl Default for BehaviorConfig {
             auto_reply_new_grid: true,
             auto_reply_new_dxcc: true,
             reply_to_worked: false,
+            auto_cq: false,
             cq_slot: default_cq_slot(),
             max_retries: default_max_retries(),
             idle_slots_before_cq: default_idle_slots_before_cq(),
@@ -461,6 +544,12 @@ impl Default for AutoReplyConfig {
         Self {
             min_score: default_min_reply_score(),
             rules: default_reply_rules(),
+            prefix_rules: Vec::new(),
+            distance_weight_enabled: false,
+            distance_weight_per_1000km: 0.0,
+            script_rules: Vec::new(),
+            script_enabled: false,
+            script_path: String::new(),
         }
     }
 }
@@ -498,7 +587,7 @@ impl Default for UiConfig {
             color_working: default_ui_color_working(),
             color_worked: default_ui_color_worked(),
             color_rx_to_me: default_ui_color_rx_to_me(),
-            chinese: default_ui_chinese(),
+            language: default_ui_language(),
         }
     }
 }
@@ -683,6 +772,9 @@ fn validate_paths(reporting: &ReportingConfig, logging: &LoggingConfig) -> Confi
 fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
     if ui.refresh_ms == 0 || ui.left_percent == 0 || ui.left_percent >= 100 {
         return Err("ui.refresh_ms must be > 0 and left_percent in 1..99".into());
+    }
+    if !matches!(ui.language.as_str(), "en" | "zh") {
+        return Err(format!("ui.language must be 'en' or 'zh', got {}", ui.language).into());
     }
     for color in [
         &ui.color_new_call,
@@ -879,6 +971,7 @@ impl ConfigFile {
         write_reporting(&mut document, &config.reporting);
         write_logging(&mut document, &config.logging);
         write_ui(&mut document, &config.ui);
+        write_lotw(&mut document, &config.lotw);
         write_test(&mut document, &config.test);
         fs::write(&self.path, document.to_string())?;
         Ok(())
@@ -992,6 +1085,7 @@ fn write_tx(document: &mut DocumentMut, tx: &TxConfig) {
 fn write_behavior(document: &mut DocumentMut, behavior: &BehaviorConfig) {
     let table = section(document, "behavior");
     set_bool(table, "auto_operator", behavior.auto_operator);
+    set_bool(table, "auto_cq", behavior.auto_cq);
     set_bool(table, "auto_reply_cq", behavior.auto_reply_cq);
     set_bool(table, "auto_reply_new_grid", behavior.auto_reply_new_grid);
     set_bool(table, "auto_reply_new_dxcc", behavior.auto_reply_new_dxcc);
@@ -1026,6 +1120,50 @@ fn write_auto_reply(document: &mut DocumentMut, auto_reply: &AutoReplyConfig) {
     } else {
         table["rules"] = Item::ArrayOfTables(array);
     }
+    let mut prefix_array = toml_edit::ArrayOfTables::new();
+    for rule in &auto_reply.prefix_rules {
+        let mut item = Table::new();
+        item["enabled"] = value(rule.enabled);
+        let mut prefixes = toml_edit::Array::new();
+        for prefix in &rule.prefixes {
+            prefixes.push(prefix.as_str());
+        }
+        item["prefixes"] = value(prefixes);
+        item["delta"] = value(f64::from(rule.delta));
+        prefix_array.push(item);
+    }
+    if auto_reply.prefix_rules.is_empty() {
+        table.remove("prefix_rules");
+    } else {
+        table["prefix_rules"] = Item::ArrayOfTables(prefix_array);
+    }
+    set_bool(
+        table,
+        "distance_weight_enabled",
+        auto_reply.distance_weight_enabled,
+    );
+    set_float(
+        table,
+        "distance_weight_per_1000km",
+        f64::from(auto_reply.distance_weight_per_1000km),
+    );
+    let mut script_array = toml_edit::ArrayOfTables::new();
+    for rule in &auto_reply.script_rules {
+        let mut item = Table::new();
+        item["enabled"] = value(rule.enabled);
+        item["field"] = value(rule.field.as_str());
+        item["op"] = value(rule.op.as_str());
+        item["value"] = value(rule.value.as_str());
+        item["delta"] = value(f64::from(rule.delta));
+        script_array.push(item);
+    }
+    if auto_reply.script_rules.is_empty() {
+        table.remove("script_rules");
+    } else {
+        table["script_rules"] = Item::ArrayOfTables(script_array);
+    }
+    set_bool(table, "script_enabled", auto_reply.script_enabled);
+    set_str(table, "script_path", &auto_reply.script_path);
 }
 
 fn write_reporting(document: &mut DocumentMut, reporting: &ReportingConfig) {
@@ -1057,7 +1195,18 @@ fn write_ui(document: &mut DocumentMut, ui: &UiConfig) {
     set_str(table, "color_working", &ui.color_working);
     set_str(table, "color_worked", &ui.color_worked);
     set_str(table, "color_rx_to_me", &ui.color_rx_to_me);
-    set_bool(table, "chinese", ui.chinese);
+    set_str(table, "language", &ui.language);
+}
+
+fn write_lotw(document: &mut DocumentMut, lotw: &LotwConfig) {
+    let table = section(document, "lotw");
+    set_bool(table, "enabled", lotw.enabled);
+    set_str(table, "username", &lotw.username);
+    set_str(table, "password", &lotw.password);
+    set_str(table, "station_location", &lotw.station_location);
+    set_str(table, "tqsl_path", &lotw.tqsl_path);
+    set_bool(table, "auto_upload", lotw.auto_upload);
+    set_bool(table, "auto_download", lotw.auto_download);
 }
 
 fn write_test(document: &mut DocumentMut, test: &TestConfig) {

@@ -27,8 +27,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(11),
-            Constraint::Length(7),
+            Constraint::Length(10),
+            Constraint::Length(8),
             Constraint::Min(3),
         ])
         .split(columns[1]);
@@ -38,8 +38,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
-    let zh = state.settings.config.ui.chinese;
-    let focused = state.focus == Focus::Left;
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.focus == Focus::Rx;
     let title = format!(
         "{} {}   {} {}",
         if focused { "▶" } else { " " },
@@ -128,8 +128,8 @@ pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
 }
 
 fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
-    let focused = state.focus == Focus::Right;
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.focus == Focus::Tx;
     let title = if focused {
         t(zh, "▶ DX Call / TX Messages", "▶ DX 呼号 / 发送消息")
     } else {
@@ -228,11 +228,21 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
 
 fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let connected = state.rig.connected;
-    let zh = state.settings.config.ui.chinese;
-    let block = panel(
-        t(zh, "Radio / Frequency", "电台 / 频率"),
-        if connected { Color::Green } else { Color::Red },
-    );
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.focus == Focus::Radio;
+    let title = if focused {
+        t(zh, "▶ Radio / Frequency", "▶ 电台 / 频率")
+    } else {
+        t(zh, "  Radio / Frequency", "  电台 / 频率")
+    };
+    let border = if focused {
+        Color::Yellow
+    } else if connected {
+        Color::Green
+    } else {
+        Color::Red
+    };
+    let block = panel(title, border);
     let inner = block.inner(area);
     let frequency = match (&state.rig.input, state.rig.frequency_hz) {
         (Some(buffer), _) => format!("{buffer} MHz_"),
@@ -276,30 +286,32 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
             ),
             Span::styled(
                 format!(
-                    " {}: {:.3} kHz  (m / {}) ",
+                    " {}: {:.3} kHz ",
                     t(zh, "Step", "步进"),
-                    state.rig.step_hz() as f64 / 1000.0,
-                    t(zh, "click", "点击")
+                    state.rig.step_hz() as f64 / 1000.0
                 ),
                 Style::default().fg(Color::Gray),
             ),
         ]),
         Line::from(vec![
             Span::styled(
-                format!(" {connection}  {} ", state.rig.endpoint),
+                format!(" {connection} "),
                 Style::default().fg(if connected { Color::Green } else { Color::Red }),
+            ),
+            Span::styled(
+                format!("{} ", state.rig.endpoint),
+                Style::default().fg(Color::DarkGray),
             ),
             Span::styled(error, Style::default().fg(Color::Red)),
         ]),
-        Line::from(Span::styled(
-            t(
-                zh,
-                " +/- tune   s step   f MHz   m mode",
-                " +/- 调谐   s 步进   f 频率   m 模式",
-            ),
-            Style::default().fg(Color::DarkGray),
-        )),
+        flags_line(zh, state),
+        flags_line_two(zh, state),
     ];
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(20), Constraint::Length(7)])
+        .split(inner);
+    let power_lines = vertical_power_lines(inner.height, state.tx_power_percent);
     state.hit_rects.rig_freq = Rect {
         x: inner.x,
         y: inner.y,
@@ -312,23 +324,148 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
         width: inner.width,
         height: 1,
     };
+    state.hit_rects.rig_power = Rect {
+        x: columns[1].x,
+        y: columns[1].y,
+        width: columns[1].width,
+        height: columns[1].height,
+    };
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), columns[0]);
+    frame.render_widget(Paragraph::new(power_lines), columns[1]);
 }
 
-fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
-    let zh = state.settings.config.ui.chinese;
-    let block = panel(
-        t(zh, "QSO Messages  TX / RX", "通联消息  发 / 收"),
-        Color::Cyan,
-    );
+fn vertical_power_lines(height: u16, percent: u8) -> Vec<Line<'static>> {
+    let rows = height.saturating_sub(1) as usize;
+    let filled = ((usize::from(percent.min(100)) * rows) as f64 / 100.0).round() as usize;
+    let color = if percent > 80 {
+        Color::Red
+    } else if percent > 40 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!("{:>3}% ", percent),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("Pwr", Style::default().fg(Color::DarkGray)),
+    ])];
+    for row in 0..rows {
+        let is_filled = rows.saturating_sub(row) <= filled;
+        let ch = if is_filled {
+            "  ██  "
+        } else {
+            "  ░░  "
+        };
+        let style = if is_filled {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        lines.push(Line::from(Span::styled(ch, style)));
+    }
+    lines
+}
+
+fn flags_line(zh: bool, state: &UiState) -> Line<'static> {
+    let on = |flag: bool| {
+        if flag {
+            t(zh, "ON", "开")
+        } else {
+            t(zh, "OFF", "关")
+        }
+    };
+    Line::from(vec![
+        Span::styled(
+            format!(" {}:{} ", t(zh, "TxEn", "发射"), on(state.tx_enabled)),
+            Style::default().fg(if state.tx_enabled {
+                Color::Green
+            } else {
+                Color::Red
+            }),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "AutoSeq", "自动序列"), on(state.auto_seq)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "Call1st", "先答"), on(state.call_first)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "HoldTx", "锁频"), on(state.hold_tx_freq)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(
+                " {}:{}",
+                t(zh, "Tx", "时隙"),
+                if state.tx_even {
+                    t(zh, "EVEN", "偶数")
+                } else {
+                    t(zh, "ODD", "奇数")
+                }
+            ),
+            Style::default().fg(Color::Cyan),
+        ),
+    ])
+}
+
+fn flags_line_two(zh: bool, state: &UiState) -> Line<'static> {
+    let on = |flag: bool| {
+        if flag {
+            t(zh, "ON", "开")
+        } else {
+            t(zh, "OFF", "关")
+        }
+    };
+    Line::from(vec![
+        Span::styled(
+            format!(" {}:{} ", t(zh, "AutoCQ", "自动 CQ"), on(state.auto_cq)),
+            Style::default().fg(if state.auto_cq {
+                Color::Green
+            } else {
+                Color::DarkGray
+            }),
+        ),
+        Span::styled(
+            format!(
+                " {}:{}",
+                t(zh, "AutoReply", "自动回复"),
+                on(state.auto_enabled)
+            ),
+            Style::default().fg(if state.auto_enabled {
+                Color::Magenta
+            } else {
+                Color::DarkGray
+            }),
+        ),
+    ])
+}
+
+fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &mut UiState) {
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.focus == Focus::Messages;
+    let title = if focused {
+        t(zh, "▶ QSO Messages  TX / RX", "▶ 通联消息  发 / 收")
+    } else {
+        t(zh, "  QSO Messages  TX / RX", "  通联消息  发 / 收")
+    };
+    let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
     let inner = block.inner(area);
+    state.hit_rects.qso_panel = inner;
     let visible = inner.height as usize;
-    let start = state.right_lines.len().saturating_sub(visible);
+    let max_scroll = state.right_lines.len().saturating_sub(visible);
+    let scroll = state.messages_scroll.min(max_scroll);
+    let end = state.right_lines.len().saturating_sub(scroll);
+    let start = end.saturating_sub(visible);
     let lines: Vec<Line> = state
         .right_lines
         .iter()
         .skip(start)
+        .take(end.saturating_sub(start))
         .map(|line| {
             let style = if line.text.starts_with("---") {
                 Style::default().fg(Color::DarkGray)
@@ -360,7 +497,6 @@ fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
     }
 }
 
-/// Handles a left click on the dashboard using rectangles recorded during drawing.
 pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     let hits = state.hit_rects;
     if in_rect(hits.rx_list, column, row) {
@@ -369,25 +505,48 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         if !state.left_lines.is_empty() {
             state.left_cursor = index;
         }
-        state.focus = Focus::Left;
+        state.focus = Focus::Rx;
         return;
     }
     if in_rect(hits.tx_list, column, row) {
         let slot = ((row - hits.tx_list.y) as usize).min(TX_SLOT_COUNT - 1);
         state.tx_slot = slot;
-        state.focus = Focus::Right;
+        state.focus = Focus::Tx;
         state.status_message = Some(format!(
             "{} TX{}",
-            t(state.settings.config.ui.chinese, "selected", "已选择"),
+            t(state.settings.config.ui.is_chinese(), "selected", "已选择"),
             slot + 1
         ));
         return;
     }
     if in_rect(hits.rig_freq, column, row) {
+        state.focus = Focus::Radio;
         begin_frequency_input(state);
         return;
     }
+    if in_rect(hits.rig_power, column, row) {
+        state.focus = Focus::Radio;
+        let rows = hits.rig_power.height.saturating_sub(1).max(1) as usize;
+        let offset = row.saturating_sub(hits.rig_power.y + 1) as usize;
+        let from_bottom = rows.saturating_sub(offset.min(rows));
+        let percent = (from_bottom * 100 / rows).min(100) as u8;
+        state.tx_power_percent = percent;
+        state.status_message = Some(format!(
+            "{} {percent}%",
+            t(
+                state.settings.config.ui.is_chinese(),
+                "Tx power",
+                "发射功率"
+            )
+        ));
+        return;
+    }
+    if in_rect(hits.qso_panel, column, row) {
+        state.focus = Focus::Messages;
+        return;
+    }
     if in_rect(hits.rig_mode, column, row) {
+        state.focus = Focus::Radio;
         cycle_rig_mode(state);
     }
 }

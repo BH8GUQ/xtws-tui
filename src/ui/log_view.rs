@@ -2,6 +2,7 @@
 
 use super::{Screen, UiState, panel, t};
 use crate::config::Config;
+use crate::lotw;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::Terminal;
@@ -222,7 +223,7 @@ pub fn handle_key(
     _terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     key: KeyEvent,
 ) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let logs = &mut state.logs;
     if logs.filter_input.is_some() {
         match key.code {
@@ -270,6 +271,42 @@ pub fn handle_key(
                 t(zh, "resumed", "已恢复").to_string()
             });
         }
+        KeyCode::Char('u') => {
+            let zh = state.settings.config.ui.is_chinese();
+            let lotw_config = state.settings.config.lotw.clone();
+            let file = state.logs.files.get(state.logs.file_index).cloned();
+            let message = match file {
+                Some(path) => match lotw::sign_and_upload(&lotw_config, &path) {
+                    Ok(reply) => format!("{} {reply}", t(zh, "LoTW upload:", "LoTW 上传:")),
+                    Err(error) => {
+                        format!("{} {error}", t(zh, "LoTW upload failed:", "LoTW 上传失败:"))
+                    }
+                },
+                None => t(zh, "no QSO file selected", "未选择通联日志文件").to_string(),
+            };
+            state.status_message = Some(message);
+        }
+        KeyCode::Char('d') => {
+            let zh = state.settings.config.ui.is_chinese();
+            let lotw_config = state.settings.config.lotw.clone();
+            let target =
+                PathBuf::from(&state.settings.config.logging.adif_log_dir).join("lotw-qsl.adi");
+            let message = match lotw::download_confirmed(&lotw_config, "1990-01-01", &target) {
+                Ok(()) => {
+                    state.logs.last_refresh = None;
+                    format!(
+                        "{} {}",
+                        t(zh, "LoTW downloaded to", "LoTW 已下载到"),
+                        target.display()
+                    )
+                }
+                Err(error) => format!(
+                    "{} {error}",
+                    t(zh, "LoTW download failed:", "LoTW 下载失败:")
+                ),
+            };
+            state.status_message = Some(message);
+        }
         KeyCode::Char('e') => {
             let message = match logs.export() {
                 Ok(target) => format!("{} {}", t(zh, "exported to", "已导出到"), target.display()),
@@ -283,7 +320,7 @@ pub fn handle_key(
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _config: &Config) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(5)])
@@ -314,8 +351,23 @@ fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
     );
     let block = panel(&title, Color::Green);
     let inner = block.inner(area);
+    let lotw_status = lotw::status(&state.settings.config.lotw);
+    let lotw_label = if state.settings.config.lotw.enabled
+        && lotw_status.configured
+        && lotw_status.tqsl_available
+    {
+        t(zh, "LoTW ready", "LoTW 就绪").to_string()
+    } else if !state.settings.config.lotw.enabled {
+        t(zh, "LoTW off", "LoTW 关闭").to_string()
+    } else {
+        format!(
+            "{} ({})",
+            t(zh, "LoTW not ready", "LoTW 未就绪"),
+            lotw_status.tqsl_path
+        )
+    };
     let summary = format!(
-        " {} {}   {}   {}   {}",
+        " {} {}   {}   {}   {}   {}",
         logs.filtered_lines().len(),
         t(zh, "QSOs", "条通联"),
         filter,
@@ -328,7 +380,8 @@ fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
             t(zh, "PAUSED", "已暂停")
         } else {
             t(zh, "live", "实时")
-        }
+        },
+        lotw_label
     );
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(summary), inner);

@@ -11,9 +11,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub const CATEGORIES: [&str; 11] = [
+pub const CATEGORIES: [&str; 12] = [
     "Station",
     "Radio",
     "Audio",
@@ -24,8 +24,15 @@ pub const CATEGORIES: [&str; 11] = [
     "Auto reply",
     "Reporting",
     "Logging",
+    "LoTW",
     "UI",
 ];
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum SettingsPane {
+    Categories,
+    Fields,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Field {
@@ -63,6 +70,11 @@ pub enum Field {
     MinScore,
     RuleEnabled(usize),
     RuleWeight(usize),
+    PrefixEnabled(usize),
+    PrefixList(usize),
+    PrefixDelta(usize),
+    ScriptEnabled,
+    ScriptPath,
     WorkedCallsPath,
     WorkedGridsPath,
     RunLogDir,
@@ -81,17 +93,24 @@ pub enum Field {
     ColorNewDxcc,
     ColorWorking,
     ColorWorked,
-    Chinese,
+    Language,
+    LotwEnabled,
+    LotwUsername,
+    LotwPassword,
+    LotwStationLocation,
+    LotwTqslPath,
+    LotwAutoUpload,
+    LotwAutoDownload,
+    AutoCq,
 }
 
 pub struct SettingsState {
     pub config: Config,
     path: PathBuf,
+    pub pane: SettingsPane,
     pub category: usize,
     pub field: usize,
     pub editing: Option<String>,
-    pub dirty: bool,
-    discard_armed: bool,
 }
 
 impl SettingsState {
@@ -99,11 +118,10 @@ impl SettingsState {
         Self {
             config,
             path,
+            pane: SettingsPane::Categories,
             category: 0,
             field: 0,
             editing: None,
-            dirty: false,
-            discard_armed: false,
         }
     }
 
@@ -131,6 +149,7 @@ impl SettingsState {
             5 => vec![Field::SampleRate, Field::TxOffsetHz, Field::Amplitude],
             6 => vec![
                 Field::AutoOperator,
+                Field::AutoCq,
                 Field::AutoReplyCq,
                 Field::AutoReplyNewGrid,
                 Field::AutoReplyNewDxcc,
@@ -146,6 +165,13 @@ impl SettingsState {
                     fields.push(Field::RuleEnabled(index));
                     fields.push(Field::RuleWeight(index));
                 }
+                for index in 0..self.config.auto_reply.prefix_rules.len() {
+                    fields.push(Field::PrefixEnabled(index));
+                    fields.push(Field::PrefixList(index));
+                    fields.push(Field::PrefixDelta(index));
+                }
+                fields.push(Field::ScriptEnabled);
+                fields.push(Field::ScriptPath);
                 fields
             }
             8 => vec![Field::WorkedCallsPath, Field::WorkedGridsPath],
@@ -155,6 +181,15 @@ impl SettingsState {
                 Field::RunMemLines,
                 Field::AdifLogDir,
                 Field::AdifKeepDays,
+            ],
+            10 => vec![
+                Field::LotwEnabled,
+                Field::LotwUsername,
+                Field::LotwPassword,
+                Field::LotwStationLocation,
+                Field::LotwTqslPath,
+                Field::LotwAutoUpload,
+                Field::LotwAutoDownload,
             ],
             _ => vec![
                 Field::RefreshMs,
@@ -168,7 +203,7 @@ impl SettingsState {
                 Field::ColorNewDxcc,
                 Field::ColorWorking,
                 Field::ColorWorked,
-                Field::Chinese,
+                Field::Language,
             ],
         }
     }
@@ -215,7 +250,6 @@ pub fn handle_key(
     key: KeyEvent,
 ) {
     let settings = &mut state.settings;
-    let zh_setting = settings.config.ui.chinese;
     if settings.editing.is_some() {
         match key.code {
             KeyCode::Esc => settings.editing = None,
@@ -223,7 +257,11 @@ pub fn handle_key(
                 let text = settings.editing.take().unwrap_or_default();
                 if let Some(field) = settings.selected_field() {
                     match set_text(&mut settings.config, field, &text) {
-                        Ok(()) => settings.dirty = true,
+                        Ok(()) => persist_settings(
+                            &settings.config,
+                            &settings.path,
+                            &mut state.status_message,
+                        ),
                         Err(message) => state.status_message = Some(message),
                     }
                 }
@@ -243,62 +281,64 @@ pub fn handle_key(
         return;
     }
     match key.code {
-        KeyCode::Up => settings.move_field(-1),
-        KeyCode::Down => settings.move_field(1),
-        KeyCode::PageUp => settings.change_category(-1),
-        KeyCode::PageDown | KeyCode::Tab => settings.change_category(1),
-        KeyCode::Left => {
+        KeyCode::Tab | KeyCode::BackTab => {
+            settings.pane = match settings.pane {
+                SettingsPane::Categories => SettingsPane::Fields,
+                SettingsPane::Fields => SettingsPane::Categories,
+            };
+        }
+        KeyCode::Up => match settings.pane {
+            SettingsPane::Categories => settings.change_category(-1),
+            SettingsPane::Fields => settings.move_field(-1),
+        },
+        KeyCode::Down => match settings.pane {
+            SettingsPane::Categories => settings.change_category(1),
+            SettingsPane::Fields => settings.move_field(1),
+        },
+        KeyCode::Left if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field()
                 && adjust(&mut settings.config, field, -1)
             {
-                settings.dirty = true;
+                persist_settings(&settings.config, &settings.path, &mut state.status_message);
             }
         }
-        KeyCode::Right => {
+        KeyCode::Right if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field()
                 && adjust(&mut settings.config, field, 1)
             {
-                settings.dirty = true;
+                persist_settings(&settings.config, &settings.path, &mut state.status_message);
             }
         }
-        KeyCode::Enter => {
+        KeyCode::Enter if settings.pane == SettingsPane::Fields => {
             if let Some(field) = settings.selected_field() {
                 if is_bool(field) {
                     if adjust(&mut settings.config, field, 1) {
-                        settings.dirty = true;
+                        persist_settings(
+                            &settings.config,
+                            &settings.path,
+                            &mut state.status_message,
+                        );
                     }
+                } else if field == Field::LotwPassword {
+                    settings.editing = Some(settings.config.lotw.password.clone());
                 } else {
                     settings.editing = Some(value(&settings.config, field));
                 }
             }
         }
-        KeyCode::Char('s') => {
-            let file = ConfigFile::new(&settings.path);
-            let outcome = settings
-                .config
-                .validate()
-                .and_then(|_| file.save(&settings.config));
-            let message = match outcome {
-                Ok(()) => {
-                    settings.dirty = false;
-                    t(zh_setting, "saved to config.toml", "已保存到 config.toml").to_string()
-                }
-                Err(error) => format!("{}: {error}", t(zh_setting, "save failed", "保存失败")),
-            };
-            state.status_message = Some(message);
-        }
         KeyCode::Esc => {
-            if settings.dirty && !settings.discard_armed {
-                settings.discard_armed = true;
-                state.status_message =
-                    Some("unsaved changes: press s to save, Esc again to discard".into());
-            } else {
-                settings.discard_armed = false;
-                settings.editing = None;
-                state.screen = Screen::Dashboard;
-            }
+            settings.editing = None;
+            state.screen = Screen::Dashboard;
         }
         _ => {}
+    }
+}
+
+fn persist_settings(config: &Config, path: &Path, status: &mut Option<String>) {
+    let file = ConfigFile::new(path);
+    match config.validate().and_then(|_| file.save(config)) {
+        Ok(()) => *status = Some("saved to config.toml".into()),
+        Err(error) => *status = Some(format!("save failed: {error}")),
     }
 }
 
@@ -307,17 +347,28 @@ fn is_bool(field: Field) -> bool {
         field,
         Field::Duplex
             | Field::AutoOperator
+            | Field::AutoCq
             | Field::AutoReplyCq
             | Field::AutoReplyNewGrid
             | Field::AutoReplyNewDxcc
             | Field::ReplyToWorked
             | Field::RuleEnabled(_)
+            | Field::PrefixEnabled(_)
             | Field::ShowRx
             | Field::ShowTx
             | Field::ShowEvt
             | Field::HideWorked
-            | Field::Chinese
+            | Field::ScriptEnabled
+            | Field::LotwEnabled
+            | Field::LotwAutoUpload
+            | Field::LotwAutoDownload
     )
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
 }
 
 pub fn category_label(index: usize, zh: bool) -> &'static str {
@@ -332,6 +383,7 @@ pub fn category_label(index: usize, zh: bool) -> &'static str {
         7 => t(zh, "Auto reply", "自动应答"),
         8 => t(zh, "Reporting", "上报"),
         9 => t(zh, "Logging", "日志"),
+        10 => t(zh, "LoTW", "LoTW"),
         _ => t(zh, "UI", "界面"),
     }
 }
@@ -361,6 +413,7 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
         Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
         Field::AutoOperator => t(zh, "Auto operator", "自动操作员").into(),
+        Field::AutoCq => t(zh, "Auto CQ", "自动 CQ").into(),
         Field::AutoReplyCq => t(zh, "Reply to CQ", "回复 CQ").into(),
         Field::AutoReplyNewGrid => t(zh, "Reply new grid", "回复新网格").into(),
         Field::AutoReplyNewDxcc => t(zh, "Reply new DXCC", "回复新 DXCC").into(),
@@ -380,6 +433,23 @@ pub fn label(field: Field, zh: bool) -> String {
             t(zh, "rule", "规则"),
             t(zh, "weight", "权重")
         ),
+        Field::PrefixEnabled(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "enabled", "启用")
+        ),
+        Field::PrefixList(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "list", "前缀列表")
+        ),
+        Field::PrefixDelta(index) => format!(
+            "{}[{index}] {}",
+            t(zh, "prefix", "前缀"),
+            t(zh, "delta", "加减分")
+        ),
+        Field::ScriptEnabled => t(zh, "Lua script", "Lua 脚本").into(),
+        Field::ScriptPath => t(zh, "Lua script file", "Lua 脚本文件").into(),
         Field::WorkedCallsPath => t(zh, "Worked calls file", "已通联呼号文件").into(),
         Field::WorkedGridsPath => t(zh, "Worked grids file", "已通联网格文件").into(),
         Field::RunLogDir => t(zh, "Run log dir", "运行日志目录").into(),
@@ -398,7 +468,14 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::ColorNewDxcc => t(zh, "Color new DXCC", "新 DXCC 颜色").into(),
         Field::ColorWorking => t(zh, "Color working", "通联中颜色").into(),
         Field::ColorWorked => t(zh, "Color worked", "已通联颜色").into(),
-        Field::Chinese => t(zh, "Chinese UI", "中文界面").into(),
+        Field::Language => t(zh, "Language", "语言").into(),
+        Field::LotwEnabled => t(zh, "LoTW enabled", "启用 LoTW").into(),
+        Field::LotwUsername => t(zh, "LoTW username", "LoTW 用户名").into(),
+        Field::LotwPassword => t(zh, "LoTW password", "LoTW 密码").into(),
+        Field::LotwStationLocation => t(zh, "TQSL location", "TQSL 站点位置").into(),
+        Field::LotwTqslPath => t(zh, "TQSL path", "TQSL 路径").into(),
+        Field::LotwAutoUpload => t(zh, "Auto upload", "自动上传").into(),
+        Field::LotwAutoDownload => t(zh, "Auto download", "自动下载").into(),
     }
 }
 
@@ -427,6 +504,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::TxOffsetHz => format!("{:.0}", config.tx.tx_offset_hz),
         Field::Amplitude => config.tx.amplitude.to_string(),
         Field::AutoOperator => config.behavior.auto_operator.to_string(),
+        Field::AutoCq => config.behavior.auto_cq.to_string(),
         Field::AutoReplyCq => config.behavior.auto_reply_cq.to_string(),
         Field::AutoReplyNewGrid => config.behavior.auto_reply_new_grid.to_string(),
         Field::AutoReplyNewDxcc => config.behavior.auto_reply_new_dxcc.to_string(),
@@ -438,6 +516,11 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::MinScore => format!("{:.1}", config.auto_reply.min_score),
         Field::RuleEnabled(index) => config.auto_reply.rules[index].enabled.to_string(),
         Field::RuleWeight(index) => format!("{:.1}", config.auto_reply.rules[index].weight),
+        Field::PrefixEnabled(index) => config.auto_reply.prefix_rules[index].enabled.to_string(),
+        Field::PrefixList(index) => config.auto_reply.prefix_rules[index].prefixes.join(","),
+        Field::PrefixDelta(index) => format!("{:.1}", config.auto_reply.prefix_rules[index].delta),
+        Field::ScriptEnabled => config.auto_reply.script_enabled.to_string(),
+        Field::ScriptPath => config.auto_reply.script_path.clone(),
         Field::WorkedCallsPath => config.reporting.worked_calls_path.clone(),
         Field::WorkedGridsPath => config.reporting.worked_grids_path.clone(),
         Field::RunLogDir => config.logging.run_log_dir.clone(),
@@ -456,7 +539,14 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::ColorNewDxcc => config.ui.color_new_dxcc.clone(),
         Field::ColorWorking => config.ui.color_working.clone(),
         Field::ColorWorked => config.ui.color_worked.clone(),
-        Field::Chinese => config.ui.chinese.to_string(),
+        Field::Language => config.ui.language.clone(),
+        Field::LotwEnabled => config.lotw.enabled.to_string(),
+        Field::LotwUsername => config.lotw.username.clone(),
+        Field::LotwPassword => "******".to_string(),
+        Field::LotwStationLocation => config.lotw.station_location.clone(),
+        Field::LotwTqslPath => config.lotw.tqsl_path.clone(),
+        Field::LotwAutoUpload => config.lotw.auto_upload.to_string(),
+        Field::LotwAutoDownload => config.lotw.auto_download.to_string(),
     }
 }
 
@@ -553,6 +643,19 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
                 rule.weight += direction as f32;
             }
         }
+        Field::PrefixEnabled(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.enabled = !rule.enabled;
+            }
+        }
+        Field::PrefixDelta(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.delta += direction as f32;
+            }
+        }
+        Field::ScriptEnabled => {
+            config.auto_reply.script_enabled = !config.auto_reply.script_enabled;
+        }
         Field::RunKeepDays => {
             config.logging.run_keep_days =
                 (config.logging.run_keep_days as i64 + direction).max(1) as u32
@@ -575,6 +678,7 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         }
         Field::Duplex => config.radio.duplex = !config.radio.duplex,
         Field::AutoOperator => config.behavior.auto_operator = !config.behavior.auto_operator,
+        Field::AutoCq => config.behavior.auto_cq = !config.behavior.auto_cq,
         Field::AutoReplyCq => config.behavior.auto_reply_cq = !config.behavior.auto_reply_cq,
         Field::AutoReplyNewGrid => {
             config.behavior.auto_reply_new_grid = !config.behavior.auto_reply_new_grid
@@ -587,7 +691,10 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::ShowTx => config.ui.show_tx = !config.ui.show_tx,
         Field::ShowEvt => config.ui.show_evt = !config.ui.show_evt,
         Field::HideWorked => config.ui.hide_worked = !config.ui.hide_worked,
-        Field::Chinese => config.ui.chinese = !config.ui.chinese,
+        Field::Language => config.ui.language = cycle(&config.ui.language, &["en", "zh"]),
+        Field::LotwEnabled => config.lotw.enabled = !config.lotw.enabled,
+        Field::LotwAutoUpload => config.lotw.auto_upload = !config.lotw.auto_upload,
+        Field::LotwAutoDownload => config.lotw.auto_download = !config.lotw.auto_download,
         _ => return false,
     }
     true
@@ -606,6 +713,17 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             .map_err(|_| format!("invalid number: {value}"))
     };
     match field {
+        Field::Language => {
+            let next = trimmed.to_ascii_lowercase();
+            if next != "en" && next != "zh" {
+                return Err("language must be en or zh".into());
+            }
+            config.ui.language = next;
+        }
+        Field::LotwUsername => config.lotw.username = trimmed.to_string(),
+        Field::LotwPassword => config.lotw.password = trimmed.to_string(),
+        Field::LotwStationLocation => config.lotw.station_location = trimmed.to_string(),
+        Field::LotwTqslPath => config.lotw.tqsl_path = trimmed.to_string(),
         Field::Callsign => config.station.callsign = trimmed.to_ascii_uppercase(),
         Field::Grid => config.station.grid = trimmed.to_ascii_uppercase(),
         Field::Host => config.radio.network_host = trimmed.to_string(),
@@ -663,6 +781,21 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
                 rule.weight = parse_f32(trimmed)?;
             }
         }
+        Field::PrefixList(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.prefixes = trimmed
+                    .split(',')
+                    .map(|prefix| prefix.trim().to_ascii_uppercase())
+                    .filter(|prefix| !prefix.is_empty())
+                    .collect();
+            }
+        }
+        Field::PrefixDelta(index) => {
+            if let Some(rule) = config.auto_reply.prefix_rules.get_mut(index) {
+                rule.delta = parse_f32(trimmed)?;
+            }
+        }
+        Field::ScriptPath => config.auto_reply.script_path = trimmed.to_string(),
         Field::RunKeepDays => config.logging.run_keep_days = parse_u32(trimmed)?,
         Field::RunMemLines => {
             config.logging.run_memory_lines =
@@ -696,8 +829,14 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _ui_config: &UiC
 }
 
 fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
-    let block = panel(t(zh, "SECTIONS", "配置分类"), Color::Cyan);
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.settings.pane == SettingsPane::Categories;
+    let title = if focused {
+        t(zh, "▶ Sections", "▶ 配置分类")
+    } else {
+        t(zh, "  Sections", "  配置分类")
+    };
+    let block = panel(title, if focused { Color::Yellow } else { Color::Cyan });
     let inner = block.inner(area);
     let start = state
         .settings
@@ -730,14 +869,14 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
 }
 
 fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
+    let focused = state.settings.pane == SettingsPane::Fields;
     let title = format!(
-        "{}  ({}: {})",
-        category_label(state.settings.category, zh),
-        t(zh, "dirty", "未保存"),
-        state.settings.dirty
+        "{} {}",
+        if focused { "▶" } else { " " },
+        category_label(state.settings.category, zh)
     );
-    let block = panel(&title, Color::Yellow);
+    let block = panel(&title, if focused { Color::Yellow } else { Color::Gray });
     let inner = block.inner(area);
     let fields = state.settings.fields();
     let visible = inner.height as usize;
@@ -755,7 +894,9 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 (Some(buffer), true) => format!("{}_", buffer),
                 _ => value(&state.settings.config, *field),
             };
-            let text = format!(" {:<24} {}", label(*field, zh), shown);
+            let label_text = label(*field, zh);
+            let pad = 24usize.saturating_sub(display_width(&label_text));
+            let text = format!(" {label_text}{} {}", " ".repeat(pad), shown);
             if selected {
                 Line::from(Span::styled(
                     text,
@@ -780,6 +921,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         && row < hits.settings_categories.y + hits.settings_categories.height
     {
         let clicked = hits.settings_categories_start + (row - hits.settings_categories.y) as usize;
+        state.settings.pane = SettingsPane::Categories;
         state.settings.select_category_index(clicked);
         return;
     }
@@ -790,6 +932,7 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         && row < hits.settings_fields.y + hits.settings_fields.height
     {
         let clicked = hits.settings_fields_start + (row - hits.settings_fields.y) as usize;
+        state.settings.pane = SettingsPane::Fields;
         state.settings.select_field_index(clicked);
     }
 }
@@ -819,13 +962,13 @@ mod tests {
     }
 
     #[test]
-    fn chinese_ui_defaults_off_and_toggles() {
+    fn language_defaults_to_en_and_cycles() {
         let mut config = Config::default();
-        assert!(!config.ui.chinese);
-        assert_eq!(value(&config, Field::Chinese), "false");
-        assert!(adjust(&mut config, Field::Chinese, 1));
-        assert!(config.ui.chinese);
-        assert_eq!(value(&config, Field::Chinese), "true");
+        assert_eq!(value(&config, Field::Language), "en");
+        assert!(!config.ui.is_chinese());
+        assert!(adjust(&mut config, Field::Language, 1));
+        assert_eq!(value(&config, Field::Language), "zh");
+        assert!(config.ui.is_chinese());
     }
 
     #[test]

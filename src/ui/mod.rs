@@ -41,8 +41,21 @@ const RIG_STEPS_HZ: [u64; 3] = [100, 1_000, 5_000];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
-    Left,
-    Right,
+    Rx,
+    Tx,
+    Radio,
+    Messages,
+}
+
+impl Focus {
+    pub fn next(self) -> Self {
+        match self {
+            Focus::Rx => Focus::Tx,
+            Focus::Tx => Focus::Radio,
+            Focus::Radio => Focus::Messages,
+            Focus::Messages => Focus::Rx,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +96,8 @@ pub struct HitRects {
     pub tx_list: Rect,
     pub rig_freq: Rect,
     pub rig_mode: Rect,
+    pub rig_power: Rect,
+    pub qso_panel: Rect,
     pub settings_fields: Rect,
     pub settings_fields_start: usize,
     pub settings_categories: Rect,
@@ -103,6 +118,14 @@ pub struct UiState {
     pub pending: Option<(String, u64)>,
     pub pending_cq: bool,
     pub tx_active: bool,
+    pub tx_power_percent: u8,
+    pub tx_enabled: bool,
+    pub auto_seq: bool,
+    pub call_first: bool,
+    pub hold_tx_freq: bool,
+    pub tx_even: bool,
+    pub auto_cq: bool,
+    pub messages_scroll: usize,
     pub render_gen: u64,
     pub rendered_gen: u64,
     pub should_quit: bool,
@@ -121,7 +144,7 @@ impl UiState {
             right_lines: Vec::new(),
             left_cursor: 0,
             left_scroll: 0,
-            focus: Focus::Left,
+            focus: Focus::Rx,
             my_call,
             my_grid: config.station.grid.clone(),
             dx_call: None,
@@ -130,6 +153,14 @@ impl UiState {
             pending: None,
             pending_cq: false,
             tx_active: false,
+            tx_power_percent: amplitude_to_percent(config.tx.amplitude),
+            tx_enabled: true,
+            auto_seq: true,
+            call_first: false,
+            hold_tx_freq: false,
+            tx_even: config.behavior.cq_slot == 0,
+            auto_cq: config.behavior.auto_cq,
+            messages_scroll: 0,
             render_gen: 0,
             rendered_gen: 0,
             should_quit: false,
@@ -290,11 +321,17 @@ fn handle_key(
         state.should_quit = true;
         return;
     }
+    let typing = (state.screen == Screen::Dashboard && state.rig.input.is_some())
+        || (state.screen == Screen::Settings && state.settings.editing.is_some())
+        || (state.screen == Screen::Logs && state.logs.filter_input.is_some());
+    if key.code == KeyCode::Char('q') && !typing && !key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.should_quit = true;
+        return;
+    }
     match key.code {
         KeyCode::F(1) => state.screen = Screen::Dashboard,
         KeyCode::F(2) => state.screen = Screen::Settings,
         KeyCode::F(3) => state.screen = Screen::Logs,
-        KeyCode::Char('q') if state.screen == Screen::Dashboard => state.should_quit = true,
         _ => match state.screen {
             Screen::Dashboard => dashboard_key(state, key),
             Screen::Settings => settings::handle_key(state, terminal, key),
@@ -305,18 +342,12 @@ fn handle_key(
 
 fn dashboard_key(state: &mut UiState, key: KeyEvent) {
     match key.code {
-        KeyCode::Left => state.focus = Focus::Left,
-        KeyCode::Right => state.focus = Focus::Right,
-        KeyCode::Tab => {
-            state.focus = if state.focus == Focus::Left {
-                Focus::Right
-            } else {
-                Focus::Left
-            }
-        }
+        KeyCode::Left => state.focus = Focus::Rx,
+        KeyCode::Right => state.focus = Focus::Tx,
+        KeyCode::Tab | KeyCode::BackTab => state.focus = state.focus.next(),
         KeyCode::Up => move_selection(state, true),
         KeyCode::Down => move_selection(state, false),
-        KeyCode::Enter if state.focus == Focus::Left => {
+        KeyCode::Enter if state.focus == Focus::Rx => {
             if let Some(line) = state.left_lines.get(state.left_cursor)
                 && let (Some(call), Some(slot)) = (
                     feed::extract_reply_call_from_line(&line.text, &state.my_call),
@@ -328,7 +359,7 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                 state.status_message = Some(format!(
                     "{} {call}",
                     t(
-                        state.settings.config.ui.chinese,
+                        state.settings.config.ui.is_chinese(),
                         "queued reply to",
                         "已排队回复"
                     )
@@ -355,12 +386,109 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             state.rig.step_index = (state.rig.step_index + 1) % RIG_STEPS_HZ.len();
             state.status_message = Some(format!(
                 "{} {} Hz",
-                t(state.settings.config.ui.chinese, "tuning step", "调谐步进"),
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "tuning step",
+                    "调谐步进"
+                ),
                 state.rig.step_hz()
             ));
         }
         KeyCode::Char('f') => begin_frequency_input(state),
         KeyCode::Char('m') => cycle_rig_mode(state),
+        KeyCode::PageUp => adjust_tx_power(state, 5),
+        KeyCode::PageDown => adjust_tx_power(state, -5),
+        KeyCode::Char('t') => {
+            state.tx_enabled = !state.tx_enabled;
+            state.status_message = Some(
+                if state.tx_enabled {
+                    t(
+                        state.settings.config.ui.is_chinese(),
+                        "Tx enabled",
+                        "允许发射",
+                    )
+                } else {
+                    t(
+                        state.settings.config.ui.is_chinese(),
+                        "Tx halted",
+                        "发射已暂停",
+                    )
+                }
+                .to_string(),
+            );
+        }
+        KeyCode::Char('e') => {
+            state.auto_seq = !state.auto_seq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Auto Seq",
+                    "自动序列"
+                ),
+                if state.auto_seq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('r') => {
+            state.call_first = !state.call_first;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(state.settings.config.ui.is_chinese(), "Call 1st", "先答"),
+                if state.call_first {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('h') => {
+            state.hold_tx_freq = !state.hold_tx_freq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Hold Tx Freq",
+                    "锁定发射频率"
+                ),
+                if state.hold_tx_freq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('k') => {
+            state.auto_cq = !state.auto_cq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(state.settings.config.ui.is_chinese(), "Auto CQ", "自动 CQ"),
+                if state.auto_cq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('o') => {
+            state.tx_even = !state.tx_even;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Tx parity",
+                    "发射时隙"
+                ),
+                if state.tx_even {
+                    t(state.settings.config.ui.is_chinese(), "even", "偶数")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "odd", "奇数")
+                }
+            ));
+        }
         KeyCode::Char(digit)
             if state.rig.input.is_some() && (digit.is_ascii_digit() || digit == '.') =>
         {
@@ -380,7 +508,11 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                     state.rig.pending_frequency_hz = Some(hz);
                     state.status_message = Some(format!(
                         "{} {:.4} MHz",
-                        t(state.settings.config.ui.chinese, "set rig to", "电台已切到"),
+                        t(
+                            state.settings.config.ui.is_chinese(),
+                            "set rig to",
+                            "电台已切到"
+                        ),
                         hz as f64 / 1e6
                     ));
                 }
@@ -388,7 +520,7 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                     state.status_message = Some(format!(
                         "{} '{text}'",
                         t(
-                            state.settings.config.ui.chinese,
+                            state.settings.config.ui.is_chinese(),
                             "invalid frequency",
                             "无效频率"
                         )
@@ -402,7 +534,19 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
 }
 
 fn move_selection(state: &mut UiState, upward: bool) {
-    if state.focus == Focus::Right {
+    if state.focus == Focus::Radio {
+        step_rig_frequency(state, if upward { 1 } else { -1 });
+        return;
+    }
+    if state.focus == Focus::Messages {
+        if upward {
+            state.messages_scroll = state.messages_scroll.saturating_add(1);
+        } else {
+            state.messages_scroll = state.messages_scroll.saturating_sub(1);
+        }
+        return;
+    }
+    if state.focus == Focus::Tx {
         const TX_SLOTS: usize = 6;
         state.tx_slot = if upward {
             state.tx_slot.saturating_sub(1)
@@ -428,7 +572,7 @@ pub fn begin_frequency_input(state: &mut UiState) {
         .map(|hz| format!("{:.4}", hz as f64 / 1e6))
         .unwrap_or_default();
     state.rig.input = Some(current);
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     state.status_message = Some(
         t(
             zh,
@@ -439,6 +583,14 @@ pub fn begin_frequency_input(state: &mut UiState) {
     );
 }
 
+pub fn amplitude_for_percent(percent: u8) -> i16 {
+    (100 + i32::from(percent.min(100)) * 299) as i16
+}
+
+pub fn amplitude_to_percent(amplitude: i16) -> u8 {
+    ((i32::from(amplitude).saturating_sub(100) / 299).clamp(0, 100)) as u8
+}
+
 pub fn parse_mhz(text: &str) -> Option<u64> {
     let value: f64 = text.trim().parse().ok()?;
     if !(0.1..=500.0).contains(&value) {
@@ -447,11 +599,25 @@ pub fn parse_mhz(text: &str) -> Option<u64> {
     Some((value * 1_000_000.0).round() as u64)
 }
 
+fn adjust_tx_power(state: &mut UiState, delta: i16) {
+    let next = (i16::from(state.tx_power_percent) + delta).clamp(0, 100) as u8;
+    state.tx_power_percent = next;
+    state.status_message = Some(format!(
+        "{} {}%",
+        t(
+            state.settings.config.ui.is_chinese(),
+            "Tx power",
+            "发射功率"
+        ),
+        next
+    ));
+}
+
 fn step_rig_frequency(state: &mut UiState, direction: i64) {
     let Some(current) = state.rig.frequency_hz else {
         state.status_message = Some(
             t(
-                state.settings.config.ui.chinese,
+                state.settings.config.ui.is_chinese(),
                 "rig frequency unknown",
                 "未知电台频率",
             )
@@ -476,7 +642,11 @@ pub fn cycle_rig_mode(state: &mut UiState) {
     state.rig.pending_mode = Some(next.into());
     state.status_message = Some(format!(
         "{} {next}",
-        t(state.settings.config.ui.chinese, "rig mode", "电台模式")
+        t(
+            state.settings.config.ui.is_chinese(),
+            "rig mode",
+            "电台模式"
+        )
     ));
 }
 
@@ -513,15 +683,25 @@ fn draw(
     draw_footer(frame, chunks[4], state);
 }
 
-const SLOT_SECONDS: u64 = 15;
-
 fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let elapsed_ms = (now.as_millis() as u64) % (SLOT_SECONDS * 1000);
-    let ratio = (elapsed_ms as f64 / (SLOT_SECONDS * 1000) as f64).clamp(0.0, 1.0);
-    let zh = state.settings.config.ui.chinese;
+    let slot_seconds = if state
+        .settings
+        .config
+        .frequency
+        .protocol
+        .eq_ignore_ascii_case("FT4")
+    {
+        7.5
+    } else {
+        15.0
+    };
+    let slot_ms = (slot_seconds * 1000.0) as u64;
+    let elapsed_ms = (now.as_millis() as u64) % slot_ms;
+    let ratio = (elapsed_ms as f64 / slot_ms as f64).clamp(0.0, 1.0);
+    let zh = state.settings.config.ui.is_chinese();
     let (label, color) = if state.tx_active {
         (t(zh, "TX", "发射"), Color::Yellow)
     } else {
@@ -532,7 +712,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         .border_style(Style::default().fg(color));
     let inner = block.inner(area);
     let suffix = format!(
-        " {label} {:>4.1}s/{SLOT_SECONDS}s ",
+        " {label} {:>4.1}s/{slot_seconds:.1}s ",
         elapsed_ms as f64 / 1000.0
     );
     let blocks_width = (inner.width as usize).saturating_sub(suffix.chars().count());
@@ -555,7 +735,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
 }
 
 fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let nav = [
         (t(zh, "F1 Dashboard", "F1 仪表盘"), Screen::Dashboard),
         (t(zh, "F2 Settings", "F2 设置"), Screen::Settings),
@@ -577,8 +757,8 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     }
     let actions: Vec<&'static str> = match state.screen {
         Screen::Dashboard => vec![
-            t(zh, "← RX", "← 收信"),
-            t(zh, "→ TX", "→ 发信"),
+            t(zh, "Tab Pane", "Tab 切栏"),
+            t(zh, "←→ RX/TX", "←→ 收/发"),
             t(zh, "Enter Reply", "Enter 回复"),
             t(zh, "c CQ", "c 呼叫 CQ"),
             t(zh, "a Auto", "a 自动"),
@@ -586,13 +766,16 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "s Step", "s 步进"),
             t(zh, "f MHz", "f 频率"),
             t(zh, "m Mode", "m 模式"),
+            t(zh, "t TxEn", "t 发射开关"),
+            t(zh, "PgUp/Dn Pwr", "PgUp/Dn 功率"),
             t(zh, "q Quit", "q 退出"),
         ],
         Screen::Settings => vec![
-            t(zh, "↑↓ Field", "↑↓ 字段"),
+            t(zh, "Tab Pane", "Tab 切块"),
+            t(zh, "↑↓ Select", "↑↓ 选择"),
             t(zh, "←→ Change", "←→ 修改"),
             t(zh, "Enter Edit", "Enter 编辑"),
-            t(zh, "s Save", "s 保存"),
+            t(zh, "q Quit", "q 退出"),
             t(zh, "Esc Back", "Esc 返回"),
         ],
         Screen::Logs => vec![
@@ -622,6 +805,7 @@ fn draw_header(
     feed: &UiFeed,
     _config: &Config,
 ) {
+    let zh = state.settings.config.ui.is_chinese();
     let frequency = match &state.rig.input {
         Some(buffer) => format!("{} MHz_", buffer),
         None => match state.rig.frequency_hz {
@@ -629,19 +813,41 @@ fn draw_header(
             None => format!("{:.3} MHz", feed.freq_mhz),
         },
     };
-    let zh = state.settings.config.ui.chinese;
     let rig_state = if state.rig.connected {
         t(zh, "RIG OK", "电台正常")
     } else {
-        t(zh, "RIG --", "电台未连接")
+        t(zh, "RIG --", "电台断开")
     };
-    let mode = state.rig.mode.clone().unwrap_or_else(|| feed.mode.clone());
-    let auto = if state.auto_enabled { "AUTO" } else { "MANUAL" };
-    let focus = if state.focus == Focus::Left {
-        "< RX"
+    let rig_color = if state.rig.connected {
+        Color::Black
     } else {
-        "TX >"
+        Color::Red
     };
+    let rig_bg = if state.rig.connected {
+        Color::Green
+    } else {
+        Color::LightRed
+    };
+    let mode = feed.mode.clone();
+    let auto = if state.auto_enabled {
+        t(zh, "AUTO", "自动")
+    } else {
+        t(zh, "MANUAL", "手动")
+    };
+    let focus = match state.focus {
+        Focus::Rx => t(zh, "< RX", "< 收信"),
+        Focus::Tx => t(zh, "TX >", "发信 >"),
+        Focus::Radio => t(zh, "RADIO", "电台"),
+        Focus::Messages => t(zh, "MSG", "消息"),
+    };
+    let clock = format_utc_clock();
+    let right_text = format!("UTC {clock}  [{}]", state.rig.endpoint);
+    let left_plain = format!(
+        " XTWS  {} {}  {}  {}  {}  {}  {} ",
+        state.my_call, state.my_grid, frequency, mode, rig_state, auto, focus
+    );
+    let used = display_width(&left_plain) + display_width(&right_text) + 1;
+    let pad = usize::from(area.width).saturating_sub(used);
     let line = Line::from(vec![
         Span::styled(
             " XTWS ",
@@ -650,22 +856,61 @@ fn draw_header(
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" {} {}  ", state.my_call, state.my_grid)),
+        Span::raw(" "),
+        Span::styled(
+            format!("{} {}", state.my_call, state.my_grid),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
         Span::styled(
             format!(" {frequency} "),
-            Style::default().fg(Color::Black).bg(Color::Green),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" {}  {}  {}  {}  ", mode, rig_state, auto, focus)),
+        Span::raw("  "),
         Span::styled(
-            format!("{}  ", format_utc_clock()),
-            Style::default().fg(Color::White),
+            format!(" {mode} "),
+            Style::default().fg(Color::Black).bg(Color::Cyan),
         ),
+        Span::raw("  "),
         Span::styled(
-            format!("  [{}]", state.rig.endpoint),
-            Style::default().fg(Color::DarkGray),
+            format!(" {rig_state} "),
+            Style::default()
+                .fg(rig_color)
+                .bg(rig_bg)
+                .add_modifier(Modifier::BOLD),
         ),
+        Span::raw("  "),
+        Span::styled(
+            format!(" {auto} "),
+            Style::default().fg(Color::Black).bg(if state.auto_enabled {
+                Color::Magenta
+            } else {
+                Color::DarkGray
+            }),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format!(" {focus} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(pad + 1)),
+        Span::styled(right_text, Style::default().fg(Color::DarkGray)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
 }
 
 fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {

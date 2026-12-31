@@ -63,6 +63,7 @@ ft4_start_delay_seconds = 0.5
 [behavior]
 # Automatic operator: pick the best candidate and reply without user input.
 auto_operator = false
+auto_cq = false
 auto_reply_cq = true
 auto_reply_new_grid = true
 auto_reply_new_dxcc = true
@@ -106,6 +107,15 @@ id = "positive_snr"
 enabled = true
 weight = 5.0
 
+# [[auto_reply.prefix_rules]]
+# enabled = true
+# prefixes = ["JA", "BY"]
+# delta = 10.0
+
+# Advanced Lua scoring hook. See README for the script interface.
+script_enabled = false
+script_path = "config/auto_reply.lua"
+
 [reporting]
 worked_calls_path = "logs/worked_calls.txt"
 worked_grids_path = "logs/worked_grids.txt"
@@ -131,8 +141,18 @@ color_new_dxcc = "red"
 color_working = "orange"
 color_worked = "gray"
 color_rx_to_me = "darkgray"
-chinese = false
+language = "en"
 
 [test]
 # Optional manual TX injection, format: "CQ CALL GRID".
 # manual_tx = "CQ BH8GUQ OM89"
+
+[lotw]
+# LoTW upload/download; leave disabled unless tqsl and certificates are set up.
+enabled = false
+username = ""
+password = ""
+station_location = ""
+tqsl_path = "tqsl"
+auto_upload = false
+auto_download = false

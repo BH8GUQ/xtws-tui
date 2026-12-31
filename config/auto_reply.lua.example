@@ -1,0 +1,41 @@
+-- 自动应答 Lua 评分脚本示例
+-- 把本文件复制为 config/config.toml 同目录下的 auto_reply.lua，然后配置：
+--   [auto_reply]
+--   script_enabled = true
+--   script_path = "config/auto_reply.lua"
+--
+-- 文件请使用 UTF-8 编码保存，Lua 注释里可以直接写中文。
+-- 每个解码到的 CQ 候选都会调用一次 score(candidate, context)，
+-- 返回一个数字，正数加分、负数扣分，叠加到内置分数上。
+
+function score(candidate, context)
+    local delta = 0
+
+    -- candidate.call / candidate.grid / candidate.snr：对方呼号、网格、信噪比
+    -- 示例：日本台呼号加 10 分
+    if candidate.call:sub(1, 2) == "JA" then
+        delta = delta + 10
+    end
+
+    -- context.distance_km：双方网格的大圆距离，网格无效时为 nil
+    -- 示例：距离小于 500 公里加 30 分
+    if context.distance_km and context.distance_km < 500 then
+        delta = delta + 30
+    end
+
+    -- 信号报告不低于 0 dB 加 5 分
+    if context.snr >= 0 then
+        delta = delta + 5
+    end
+
+    -- 已经通联过的呼号强烈扣分，避免重复应答
+    if context.worked_before then
+        delta = delta - 1000
+    end
+
+    -- 其余可用字段：
+    -- my_call / my_grid / protocol / dxcc / snr
+    -- is_new_call / is_new_grid / is_new_dxcc / worked_before
+
+    return delta
+end
