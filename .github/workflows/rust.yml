@@ -24,3 +24,20 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+
+  performance:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install ALSA development headers
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+    - name: Build performance probe
+      run: cargo build --release --example perf_probe
+
+    - name: Run performance check
+      run: |
+        PROBE_TRIALS=10 PROBE_RUNTIME=10 PROBE_FT4_RUNTIME=5 \
+          python3 scripts/perf_check.py target/release/examples/perf_probe

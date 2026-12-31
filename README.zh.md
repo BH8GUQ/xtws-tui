@@ -123,6 +123,21 @@ end
 - 选中行使用 `❯` 指针，当前发射槽标记 `← current`，布尔开关显示 `enabled`/`disabled`，空列表显示简短提示。
 - 文本框输入聚焦时全局 `q` 不触发。
 
+## 性能与基准
+
+解码性能、灵敏度与对比报告见 [`docs/performance-zh.md`](docs/performance-zh.md)。发布前运行完整检查：
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release --example perf_probe
+PROBE_TRIALS=10 PROBE_RUNTIME=10 PROBE_FT4_RUNTIME=5 ./target/release/examples/perf_probe > /tmp/perf.log
+python3 scripts/perf_check.py --log /tmp/perf.log
+```
+
+CI 的 `performance` job 会自动执行相同的性能回归检查。
+
 ## 常见问题
 
 - **顶栏显示 `RIG --`**：rigctld 未启动或地址错误，后台线程会自动重连。

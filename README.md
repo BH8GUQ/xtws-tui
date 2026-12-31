@@ -123,6 +123,21 @@ The script runs in a separate `lua` process once per slot batch. Each candidate 
 - Selected rows use `❯`, the active TX slot uses `← current`, boolean settings show `enabled`/`disabled`, and empty views show a short hint.
 - `q` is ignored while typing in an input field.
 
+## Performance and benchmark
+
+See [`docs/performance-zh.md`](docs/performance-zh.md) for the decode timing, sensitivity and comparison report. Run the full release check before publishing:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release --example perf_probe
+PROBE_TRIALS=10 PROBE_RUNTIME=10 PROBE_FT4_RUNTIME=5 ./target/release/examples/perf_probe > /tmp/perf.log
+python3 scripts/perf_check.py --log /tmp/perf.log
+```
+
+The CI `performance` job runs the same regression check automatically.
+
 ## FAQ
 
 - **`RIG --` in the header**: rigctld is not running or the address is wrong; the worker reconnects automatically.
