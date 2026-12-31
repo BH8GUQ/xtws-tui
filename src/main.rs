@@ -25,6 +25,29 @@ mod qso;
 mod rig;
 mod ui;
 
+/// Resolves config.toml from XTWS_CONFIG, current directory, executable directory,
+/// or the build-time source tree as a last resort.
+fn config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("XTWS_CONFIG") {
+        return PathBuf::from(path);
+    }
+    let cwd = PathBuf::from("config/config.toml");
+    if cwd.is_file() {
+        return cwd;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside = dir.join("config/config.toml");
+        if beside.is_file() {
+            return beside;
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("config")
+        .join("config.toml")
+}
+
 /// Program entry point.
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -44,11 +67,7 @@ pub fn main() {
 /// Plain-text decode mode (`--no-tui` or piped stdout): one decoded message per line.
 fn run_headless() -> Result<(), Box<dyn Error>> {
     use std::io::Write;
-    let config_file = config::ConfigFile::new(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("config")
-            .join("config.toml"),
-    );
+    let config_file = config::ConfigFile::new(config_path());
     let config = config_file.load()?;
     let protocol = config.frequency.protocol.clone();
     let slot = modem::slot_for_protocol(&protocol);
@@ -136,11 +155,7 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
 /// Runs the FT8 application loop: load config, initialize logs/audio, start the TUI,
 /// then keep processing slot-based decode and transmit cycles until shutdown.
 fn run_application() -> Result<(), Box<dyn Error>> {
-    let config_file = config::ConfigFile::new(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("config")
-            .join("config.toml"),
-    );
+    let config_file = config::ConfigFile::new(config_path());
     let config = config_file.load()?;
 
     // Create `config/dxcc.txt` on first run, then load it into the global table.
