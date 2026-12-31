@@ -2,96 +2,82 @@
 
 [English](README.md) | 中文
 
-终端里的 FT8/FT4 收发工具：通过 rigctld 控制电台，使用 PulseAudio 或 ALSA 音频，支持 Lua 自动应答评分、LoTW 上传、ADIF 日志和全键盘 TUI。
+FT8/FT4 终端收发工具：通过 rigctld 控制电台，使用 PulseAudio 或 ALSA 收发音频，支持 Lua 自动应答、LoTW、ADIF 日志和全键盘 TUI。
 
 ![XTWS-TUI 仪表盘与 FT8 通联界面](images/screenshot.jpg)
 
-## 为什么需要它
-
-WSJT-X 依赖图形桌面。XTWS-TUI 在终端里完成解码、发射、配置修改和日志浏览，SSH 下也能用。
-
 ## 安装
 
-依赖：
-
-- Rust >= 1.85（2024 edition）
-- `pkg-config`、ALSA 与 PulseAudio 开发库
-- Hamlib 的 `rigctld`
-- 可选：`PATH` 中有 Lua 5.4 时启用应答脚本；`tqsl` + `curl` 用于 LoTW
+需要 Rust ≥ 1.85、`pkg-config`、ALSA/PulseAudio 开发库和 Hamlib `rigctld`。Lua 5.4 与 `tqsl`、`curl` 为可选项，分别用于应答脚本和 LoTW。
 
 ```bash
-$ sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib lua5.4
-$ cargo build --release
+sudo apt install build-essential pkg-config libasound2-dev libpulse-dev hamlib lua5.4
+cargo build --release
 ```
 
 ## 快速开始
 
 ```bash
-$ cp config/config.toml.example config/config.toml
-$ $EDITOR config/config.toml    # 至少填写 station.callsign 和 station.grid
-$ rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
-$ ./target/release/xtws-tui
+cp config/config.toml.example config/config.toml
+$EDITOR config/config.toml    # 填写 station.callsign 和 station.grid
+rigctld -m 3073 -r /dev/ttyUSB0 -t 4532 &
+./target/release/xtws-tui
 ```
 
-按键：
+## 按键
 
-- `F1` 仪表盘 · `F2` 设置 · `F3` 日志（`u` 上传 LoTW、`d` 下载、`e` 导出、`t` 跟随、`p` 暂停）
-- `Tab` 切换焦点 收信 → 发信 → 电台 → 通联 · 方向键移动/选择
-- `Enter` 回复选中的收信行，或发射选中的发送槽
-- `c` CQ · `a` 自动操作员 · `k` 自动 CQ · `o` 发射时隙奇偶
-- `+` / `-` 调谐步进 · `f` 以 MHz 输入频率 · `m` 切换电台模式
-- `t` 允许/暂停发射 · `PgUp` / `PgDn` 调功率 · `q` 退出
-- F2 修改立即写入 `config/config.toml`，电台/音频等启动期字段重启后生效
-- `Esc` 清空输入 · `Ctrl+C` 恢复终端并退出
+| 按键 | 功能 |
+|---|---|
+| `F1` / `F2` / `F3` | 仪表盘 / 设置 / 日志 |
+| `Tab` | 切换收信、发信、电台、通联面板；方向键移动选择 |
+| `Enter` | 回复选中的收信行，或发送选中的发送槽 |
+| `c` / `a` / `k` / `o` | CQ / 自动操作员 / 自动 CQ / 发射时隙奇偶 |
+| `+` `-` / `s` | 调谐 / 调整步进 |
+| `f` / `m` / `t` | 输入频率（MHz） / 切换电台模式 / 允许发射 |
+| `PgUp` / `PgDn` | 调整发射功率 |
+| `q` | 退出 |
+| `Esc` / `Ctrl+C` | 清空输入 / 恢复终端并退出 |
 
-## 配置项
+设置页的修改会立即写入 `config/config.toml`，电台和音频设置重启后生效。
 
-完整键值与注释见 [`config/config.toml.example`](config/config.toml.example)。常用项（默认值/模板示例）：
+## 配置
 
-| 名称 | 默认值 | 说明 |
+完整配置和注释见 [`config/config.toml.example`](config/config.toml.example)。常用项：
+
+| 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `station.callsign` / `station.grid` | `N0CALL` / `FN31` | 本台呼号与网格 |
+| `station.callsign` / `station.grid` | `N0CALL` / `FN31` | 呼号和网格 |
 | `radio.network_host` / `network_port` | `127.0.0.1` / `4532` | rigctld 地址 |
-| `radio.ptt_method` | `CAT` | `CAT` 通过 rigctld 控制 PTT，`VOX` 不控制 |
-| `radio.mode` | `Data/Pkt` | 数据模式（`Data/Pkt` / `USB` / `LSB` / `None`） |
-| `radio.poll_interval_ms` | `1000` | 电台状态轮询间隔 |
+| `radio.ptt_method` | `CAT` | PTT 方式：`CAT` 或 `VOX` |
+| `radio.mode` | `Data/Pkt` | 电台数据模式 |
 | `frequency.protocol` | `FT8` | `FT8` 或 `FT4` |
 | `frequency.dial_mhz` | `14.074` | 频率（MHz） |
-| `audio.backend` | `auto` | `auto` / `pulse` / `alsa` |
-| `audio.soundcard_input` / `_output` | 未设置 | 设备名，留空用系统默认 |
-| `tx.sample_rate` | `12000` | 发射采样率；解码固定按 12 kHz 处理 |
+| `audio.backend` | `auto` | `auto`、`pulse` 或 `alsa` |
+| `audio.soundcard_input` / `_output` | 未设置 | 声卡设备名，留空使用系统默认 |
+| `tx.sample_rate` | `12000` | 发射采样率 |
 | `tx.tx_offset_hz` | `1500.0` | 发射音频偏移（Hz） |
-| `tx.power_percent` | `66` | 默认发射功率百分比（0–100） |
-| `tx.ft8_start_delay_seconds` / `ft4_...` | `0.5` | 帧前静音时长 |
-| `behavior.auto_operator` | `false` | 自动选择最佳 CQ 并回复 |
-| `behavior.cq_slot` | `0` | CQ 时隙奇偶（0 偶数，1 奇数） |
-| `behavior.max_retries` | `5` | 每个 QSO 步骤重试次数 |
-| `auto_reply.min_score` | `1.0` | 自动回复最低分数 |
-| `auto_reply.script_enabled` / `script_path` | `false` / `""` | Lua 评分脚本 |
-| `behavior.auto_cq` | `false` | 空闲时自动发送 CQ |
+| `tx.power_percent` | `66` | 默认发射功率（0–100） |
+| `behavior.auto_operator` | `false` | 自动选择 CQ 并回复 |
+| `auto_reply.min_score` / `script_enabled` | `1.0` / `false` | 自动回复分数阈值 / Lua 脚本开关 |
+| `decode.priority` | `accuracy` | 解码优先级：`speed`、`balanced`、`accuracy` |
 | `logging.run_log_dir` / `adif_log_dir` | `logs/run` / `logs/qso` | 日志目录 |
-| `ui.left_percent` | `66` | 收信面板宽度百分比（52–80） |
-| `ui.color_new_grid` / `color_new_dxcc` | `purple` / `red` | 标签颜色（颜色名或 `#RRGGBB`） |
-| `lotw.enabled` | `false` | 启用 LoTW 签名上传与确认下载 |
+| `ui.language` / `ui.left_percent` | `en` / `66` | 界面语言 / 收信面板宽度百分比 |
+| `ui.color_new_call` 等颜色项 | 见示例 | 支持颜色名或 `#RRGGBB` |
+| `lotw.enabled` | `false` | 启用 LoTW |
 
-## 操作流程
+## 使用说明
 
-- 收信区选中一行按 `Enter` 回复；发送区按 WSJT-X 的 TX1–TX6 顺序自动填入内容，也可选中后按 `Enter` 发送。
-- 手动回复、手动发射或手动 CQ 会关闭自动操作员；QSO 完成后写入 ADIF 并按配置触发 LoTW。
+- 在收信区按 `Enter` 回复；发送槽按 WSJT-X 的 TX1–TX6 顺序自动填入，也可选中后手动发送。
+- 手动回复、手动发射或手动 CQ 会关闭自动操作员。
+- QSO 完成后写入 ADIF，并按配置触发 LoTW。
 
 ## LoTW
 
-设置 `lotw.enabled = true` 并填写 `username`、`password`、`station_location`、`tqsl_path`；TQSL 中需已配置证书与台站位置。在 F3 按 `u` 上传当天日志，按 `d` 下载确认记录。
+设置 `lotw.enabled = true`，填写 `username`、`password`、`station_location` 和 `tqsl_path`，并在 TQSL 中配置证书和台站位置。F3 中按 `u` 上传当天日志，按 `d` 下载确认记录。
 
-## Lua 评分脚本
+## Lua 应答脚本
 
-脚本定义 `score(candidate, context)`，返回一个数字叠加到内置分数上：
-
-```toml
-[auto_reply]
-script_enabled = true
-script_path = "config/auto_reply.lua"
-```
+配置 `script_enabled = true` 和 `script_path` 后，脚本中的 `score(candidate, context)` 返回叠加到内置分数上的数值：
 
 ```lua
 function score(candidate, context)
@@ -104,16 +90,17 @@ function score(candidate, context)
 end
 ```
 
-`candidate` 字段：`call`、`grid`、`snr`。
+- `candidate`：`call`、`grid`、`snr`
+- `context`：`my_call`、`my_grid`、`protocol`、`snr`、`distance_km`、`dxcc`、`is_new_call`、`is_new_grid`、`is_new_dxcc`、`worked_before`
 
-`context` 字段：`my_call`、`my_grid`、`protocol`、`snr`、`distance_km`（网格无效为 nil）、`dxcc`（未知为 nil）、`is_new_call`、`is_new_grid`、`is_new_dxcc`、`worked_before`。
+脚本由系统 `lua` 执行，出错或超时回退内置分数；注释可使用 UTF-8 中文。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
 
-脚本由系统 `lua` 执行，出错或超时回退内置分数；注释可直接使用 UTF-8 中文。示例见 [`config/auto_reply.lua.example`](config/auto_reply.lua.example)。
+## 终端与离线模式
 
-## 终端界面
-
-- `./xtws-tui` 启动 TUI；`--no-tui` 把解码结果写到 stdout；`--wav <file>` 可离线解码 12 kHz 16-bit WAV。
-- 最小 60x24，界面随宽度自适应；支持 `NO_COLOR` 与 16/256 色降级。
+- `./xtws-tui`：打开 TUI。
+- `./xtws-tui --no-tui`：将解码结果输出到 stdout。
+- `./xtws-tui --wav <file>`：离线解码 12 kHz 16-bit WAV。
+- TUI 最小支持 60×24，随终端宽度调整布局；支持 `NO_COLOR` 及 16/256 色降级。
 
 ## 性能
 
@@ -123,10 +110,10 @@ end
 
 ## 常见问题
 
-- **顶栏显示 `RIG --`**：rigctld 未启动或地址错误，后台线程会自动重连。
-- **没有声音 / 设备打不开**：将 `audio.backend` 改为 `"alsa"`，把 `aplay -l` / `arecord -l` 的设备名填入 `audio.soundcard_input` / `_output`。
-- **带噪输入解不出码**：降低输入增益或换更干净的设备。
-- **启动时 Lua 被禁用**：安装 Lua 5.4 并确保 `lua` 在 `PATH` 中，同时检查 `script_path` 文件存在。
+- **顶栏显示 `RIG --`**：rigctld 未启动或地址错误；程序会自动重连。
+- **无声或设备打不开**：将 `audio.backend` 设为 `"alsa"`，并填入 `aplay -l` / `arecord -l` 的设备名。
+- **带噪输入解不出码**：降低输入增益或更换更干净的设备。
+- **Lua 未生效**：确认已安装 Lua 5.4、`lua` 在 `PATH` 中，且 `script_path` 文件存在。
 
 ## License
 
