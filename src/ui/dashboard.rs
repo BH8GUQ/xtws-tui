@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 const TAG_COLUMN_WIDTH: usize = 10;
 const TX_SLOT_COUNT: usize = 6;
@@ -27,14 +27,14 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(12),
-            Constraint::Length(8),
+            Constraint::Length(11),
+            Constraint::Length(7),
             Constraint::Min(3),
         ])
         .split(columns[1]);
     draw_tx(frame, right_rows[0], state);
     draw_rig(frame, right_rows[1], state);
-    draw_auto(frame, right_rows[2], state);
+    draw_qso_messages(frame, right_rows[2], state);
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
@@ -287,40 +287,40 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_auto(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let block = panel(
-        &format!(
-            "Auto Reply  {}",
-            if state.auto_enabled { "ACTIVE" } else { "IDLE" }
-        ),
-        if state.auto_enabled {
-            Color::Magenta
-        } else {
-            Color::DarkGray
-        },
-    );
+fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
+    let block = panel("QSO Messages  TX / RX", Color::Cyan);
     let inner = block.inner(area);
-    let mut lines = vec![Line::from(Span::styled(
-        if state.auto_enabled {
-            " scoring CQ candidates and replying (a / click toggles)"
-        } else {
-            " manual mode (a / click enables)"
-        },
-        Style::default().fg(if state.auto_enabled {
-            Color::Magenta
-        } else {
-            Color::Gray
-        }),
-    ))];
-    if let Some(decision) = &state.auto_last_decision {
-        lines.push(Line::from(Span::styled(
-            format!(" last: {decision}"),
-            Style::default().fg(Color::White),
-        )));
-    }
-    state.hit_rects.auto_panel = inner;
+    let visible = inner.height as usize;
+    let start = state.right_lines.len().saturating_sub(visible);
+    let lines: Vec<Line> = state
+        .right_lines
+        .iter()
+        .skip(start)
+        .map(|line| {
+            let style = if line.text.starts_with("---") {
+                Style::default().fg(Color::DarkGray)
+            } else if line.tag.is_some() {
+                Style::default().fg(Color::Cyan)
+            } else if line.text.contains(" TX ") {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            Line::from(Span::styled(line.text.clone(), style))
+        })
+        .collect();
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                " no QSO messages yet - TX and received replies appear here",
+                Style::default().fg(Color::DarkGray),
+            )),
+            inner,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
 }
 
 /// Handles a left click on the dashboard using rectangles recorded during drawing.
@@ -348,14 +348,6 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
     }
     if in_rect(hits.rig_mode, column, row) {
         cycle_rig_mode(state);
-        return;
-    }
-    if in_rect(hits.auto_panel, column, row) {
-        state.auto_enabled = !state.auto_enabled;
-        state.status_message = Some(format!(
-            "auto operator {}",
-            if state.auto_enabled { "on" } else { "off" }
-        ));
     }
 }
 

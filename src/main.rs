@@ -132,7 +132,10 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         let now = SystemTime::now();
         let index = modem::slot_index_for_time(now, modem::FT8_SLOT);
         let parity = modem::slot_parity_for_time(now, modem::FT8_SLOT);
-        engine::transmit_with_ptt(
+        if let Ok(mut guard) = state.lock() {
+            guard.tx_active = true;
+        }
+        let transmit_result = engine::transmit_with_ptt(
             &rig,
             &audio_io,
             &pcm,
@@ -140,7 +143,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             config.audio.soundcard_output.as_deref(),
             &config.radio.ptt_method,
             &shutdown,
-        )?;
+        );
+        if let Ok(mut guard) = state.lock() {
+            guard.tx_active = false;
+        }
+        transmit_result?;
         run_log_store.append_tx(index, parity, tx_audio_hz, manual)?;
     }
 
@@ -215,8 +222,6 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                     }
                     if let Some(selected) = &outcome.selected {
                         if let Ok(mut ui_guard) = state.lock() {
-                            ui_guard.auto_last_decision =
-                                Some(auto_reply::format_decision(selected));
                             ui_guard.dx_call = Some(selected.candidate.call.clone());
                         }
                         qso.start_manual_qso(
@@ -341,8 +346,14 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                 mem_lines,
             }
             .record(index, parity, tx_audio_hz, &text);
+            if let Ok(mut guard) = state.lock() {
+                guard.tx_active = true;
+            }
             wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
             play_transmit_message(&audio_io, &rig, &config, &text, &shutdown);
+            if let Ok(mut guard) = state.lock() {
+                guard.tx_active = false;
+            }
             let _ = capture.take();
         }
 

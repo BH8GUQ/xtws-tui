@@ -21,7 +21,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Gauge, Paragraph};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,7 +78,6 @@ pub struct HitRects {
     pub tx_list: Rect,
     pub rig_freq: Rect,
     pub rig_mode: Rect,
-    pub auto_panel: Rect,
     pub settings_fields: Rect,
     pub settings_fields_start: usize,
     pub settings_categories: Rect,
@@ -98,13 +97,13 @@ pub struct UiState {
     pub hit_rects: HitRects,
     pub pending: Option<(String, u64)>,
     pub pending_cq: bool,
+    pub tx_active: bool,
     pub render_gen: u64,
     pub rendered_gen: u64,
     pub should_quit: bool,
     pub screen: Screen,
     pub rig: RigView,
     pub auto_enabled: bool,
-    pub auto_last_decision: Option<String>,
     pub status_message: Option<String>,
     pub settings: settings::SettingsState,
     pub logs: log_view::LogViewState,
@@ -125,6 +124,7 @@ impl UiState {
             hit_rects: HitRects::default(),
             pending: None,
             pending_cq: false,
+            tx_active: false,
             render_gen: 0,
             rendered_gen: 0,
             should_quit: false,
@@ -144,7 +144,6 @@ impl UiState {
                 last_error: None,
             },
             auto_enabled: config.behavior.auto_operator,
-            auto_last_decision: None,
             status_message: None,
             settings: settings::SettingsState::new(config.clone(), config_path),
             logs: log_view::LogViewState::new(&config.logging.run_log_dir),
@@ -445,6 +444,7 @@ fn draw(
             Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(area);
     draw_header(frame, chunks[0], state, feed, config);
@@ -455,6 +455,42 @@ fn draw(
         Screen::Logs => log_view::draw(frame, chunks[2], state, config),
     }
     draw_footer(frame, chunks[3], state);
+    draw_slot_progress(frame, chunks[4], state);
+}
+
+const SLOT_SECONDS: u64 = 15;
+
+fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let elapsed_ms = (now.as_millis() as u64) % (SLOT_SECONDS * 1000);
+    let ratio = (elapsed_ms as f64 / (SLOT_SECONDS * 1000) as f64).clamp(0.0, 1.0);
+    let (label, color) = if state.tx_active {
+        ("TX", Color::Yellow)
+    } else {
+        ("RX", Color::Cyan)
+    };
+    let text = format!(
+        " {label}  {:.1}s / {SLOT_SECONDS}s   {}   {}",
+        elapsed_ms as f64 / 1000.0,
+        if state.auto_enabled { "AUTO" } else { "MANUAL" },
+        if state.rig.connected {
+            "RIG OK"
+        } else {
+            "RIG --"
+        }
+    );
+    let gauge = Gauge::default()
+        .gauge_style(
+            Style::default()
+                .fg(color)
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .ratio(ratio)
+        .label(text);
+    frame.render_widget(gauge, area);
 }
 
 fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
