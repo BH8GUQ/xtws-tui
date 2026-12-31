@@ -14,50 +14,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-mod domain;
-mod infrastructure;
-mod presentation;
-
-/// Re-export of the audio subsystem used by the runtime and by tests.
-pub mod audio {
-    pub use crate::infrastructure::audio::*;
-}
-/// Re-export of the configuration model consumed by the application.
-pub mod config {
-    pub use crate::domain::config::*;
-}
-/// Re-export of the FT8/FT4 decode helpers.
-pub mod decode {
-    pub use crate::infrastructure::decode::*;
-}
-/// Re-export of the contact-state logic that drives the QSO flow.
-pub mod qso {
-    pub use crate::domain::qso::*;
-}
-/// Re-export of the ADIF QSO log persistence layer.
-pub mod qso_log {
-    pub use crate::infrastructure::qso_log::*;
-}
-/// Re-export of the runtime log storage used for received and transmitted messages.
-pub mod run_log {
-    pub use crate::infrastructure::run_log::*;
-}
-/// Re-export of the signal synthesis utilities used for FT8 message generation.
-pub mod signal {
-    pub use crate::infrastructure::signal::*;
-}
-/// Re-export of the FT8 slot timing helpers and parity calculations.
-pub mod slot {
-    pub use crate::infrastructure::slot::*;
-}
-/// Re-export of the UI modules that provide the terminal display and event feed.
-pub mod ui {
-    pub use crate::presentation::ui::*;
-}
-/// Re-export of the worked-callsign and worked-grid persistence helpers.
-pub mod worked {
-    pub use crate::domain::worked::*;
-}
+mod audio;
+mod auto_reply;
+mod config;
+mod dxcc;
+mod engine;
+mod logs;
+mod modem;
+mod qso;
+mod rig;
+mod ui;
 
 /// Program entry point.
 pub fn main() {
@@ -70,43 +36,47 @@ pub fn main() {
 /// Runs the FT8 application loop: load config, initialize logs/audio, start the TUI,
 /// then keep processing slot-based decode and transmit cycles until shutdown.
 fn run_application() -> Result<(), Box<dyn Error>> {
-    let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("config")
-        .join("config.toml");
-    let config = config::Config::load(
-        config_path
-            .to_str()
-            .ok_or_else(|| format!("invalid config path: {}", config_path.display()))?,
-    )?;
+    let config_file = config::ConfigFile::new(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config").join("config.toml"),
+    );
+    let config = config_file.load()?;
 
     // Create `config/dxcc.txt` on first run, then load it into the global table.
-    if let Err(e) = domain::dxcc::init_default() {
+    if let Err(e) = dxcc::init_default() {
         eprintln!("warning: dxcc table not loaded: {e}");
     }
 
-    let audio_io = audio::AudioIo::new().map_err(|e| e.to_string())?;
+    let dial_hz = (config.frequency.dial_mhz * 1_000_000.0).round() as u64;
+    let rig = engine::RigHandle::spawn(
+        &config.radio,
+        dial_hz,
+        engine::rig_mode_from_setting(&config.radio.mode),
+    );
 
-    let mut run_log_store = run_log::RunLog::new(
-        PathBuf::from(&config.log.run.dir),
-        config.log.run.keep_days,
-        config.log.run.mem_lines,
+    let audio_io = audio::AudioIo::new(&config.audio.backend).map_err(|e| e.to_string())?;
+    eprintln!("audio backend: {}", audio_io.backend_name());
+
+    let mut run_log_store = logs::RunLog::new(
+        PathBuf::from(&config.logging.run_log_dir),
+        config.logging.run_keep_days,
+        config.logging.run_memory_lines,
     )?;
     let mut qso_log_store =
-        qso_log::QsoLog::new(PathBuf::from(&config.log.qso.dir), config.log.qso.keep_days)?;
+        logs::QsoLog::new(PathBuf::from(&config.logging.adif_log_dir), config.logging.adif_keep_days)?;
     let mut worked_calls_log =
-        worked::WorkedLog::load(PathBuf::from(&config.log.worked.calls_path))?;
+        logs::WorkedLog::load(PathBuf::from(&config.reporting.worked_calls_path))?;
     let mut worked_grids_log =
-        worked::WorkedLog::load(PathBuf::from(&config.log.worked.grids_path))?;
+        logs::WorkedLog::load(PathBuf::from(&config.reporting.worked_grids_path))?;
 
-    let mode_upper = config.device.radio.protocol.to_uppercase();
+    let mode_upper = config.frequency.protocol.to_uppercase();
     let mode_for_ui = mode_upper.clone();
     let mode_for_adif = mode_upper.clone();
-    let freq_mhz = config.user.freq_mhz;
-    let my_call = config.user.call.clone();
-    let tx_audio_hz = config.build.ft8.tx_freq;
+    let freq_mhz = config.frequency.dial_mhz;
+    let my_call = config.station.callsign.clone();
+    let tx_audio_hz = config.tx.tx_offset_hz;
     let hide_worked = config.ui.hide_worked;
     let feed = ui::feed::UiFeed::new(freq_mhz, mode_upper);
-    let state = Arc::new(Mutex::new(ui::tui::UiState::new(config.user.call.clone())));
+    let state = Arc::new(Mutex::new(ui::tui::UiState::new(config.station.callsign.clone())));
     let shutdown = Arc::new(AtomicBool::new(false));
 
     let ui_state = Arc::clone(&state);
@@ -126,15 +96,15 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     }
 
     let mut qso = qso::QsoStateMachine::new(
-        config.user.call.clone(),
-        config.user.grid.clone(),
-        config.qso.max_retries,
-        config.qso.auto_cq_attempts,
-        config.qso.auto_reply_cq,
-        config.qso.auto_reply_new_grid,
-        config.qso.auto_reply_new_dxcc,
-        config.qso.reply_b4,
-        config.qso.idle_slots_before_cq,
+        config.station.callsign.clone(),
+        config.station.grid.clone(),
+        config.behavior.max_retries,
+        config.behavior.auto_cq_attempts,
+        config.behavior.auto_reply_cq,
+        config.behavior.auto_reply_new_grid,
+        config.behavior.auto_reply_new_dxcc,
+        config.behavior.reply_to_worked,
+        config.behavior.idle_slots_before_cq,
         worked_set.clone(),
         worked_grids.clone(),
         worked_dxcc.clone(),
@@ -144,33 +114,33 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         let parts: Vec<&str> = manual.split_whitespace().collect();
         let msg77 = pack77(parts[0], parts[1], parts[2])
             .ok_or_else(|| format!("pack77 failed for '{}'", manual))?;
-        let pcm = signal::synthesize_ft8_audio(&msg77, &config.build.ft8);
+        let pcm = modem::synthesize_ft8_audio(&msg77, &config.tx);
         let now = SystemTime::now();
-        let index = slot::slot_index_for_time(now, slot::FT8_SLOT);
-        let parity = slot::slot_parity_for_time(now, slot::FT8_SLOT);
-        audio_io
-            .play_blocking(
-                &pcm,
-                config.build.ft8.sample_rate,
-                config.device.audio.output.as_deref(),
-                Duration::from_secs(20),
-                Some(Arc::clone(&shutdown)),
-            )
-            .map_err(|e| e.to_string())?;
+        let index = modem::slot_index_for_time(now, modem::FT8_SLOT);
+        let parity = modem::slot_parity_for_time(now, modem::FT8_SLOT);
+        engine::transmit_with_ptt(
+            &rig,
+            &audio_io,
+            &pcm,
+            config.tx.sample_rate,
+            config.audio.soundcard_output.as_deref(),
+            &config.radio.ptt_method,
+            &shutdown,
+        )?;
         run_log_store.append_tx(index, parity, tx_audio_hz, manual)?;
     }
 
     let capture = audio_io
         .start_capture(
-            config.build.ft8.sample_rate,
-            config.device.audio.input.as_deref(),
+            config.tx.sample_rate,
+            config.audio.soundcard_input.as_deref(),
         )
         .map_err(|e| e.to_string())?;
 
     let mut decoder = Decoder::<Ft8>::with_defaults();
-    let target_rate = config.build.ft8.sample_rate;
-    let expected_len = (slot::FT8_SLOT.as_secs_f64() * target_rate as f64) as usize;
-    let mem_lines = config.log.run.mem_lines;
+    let target_rate = config.tx.sample_rate;
+    let expected_len = (modem::FT8_SLOT.as_secs_f64() * target_rate as f64) as usize;
+    let mem_lines = config.logging.run_memory_lines;
 
     let mut left_lines: VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)> =
         VecDeque::new();
@@ -180,7 +150,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let mut last_right_slot: Option<u64> = None;
     let mut last_sm_cq = false;
 
-    if !wait_until_next_slot_boundary(slot::FT8_SLOT, &shutdown) {
+    if !wait_until_next_slot_boundary(modem::FT8_SLOT, &shutdown) {
         let _ = ui_thread.join();
         return Ok(());
     }
@@ -191,13 +161,13 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             break;
         }
 
-        if !wait_until_next_slot_boundary(slot::FT8_SLOT, &shutdown) {
+        if !wait_until_next_slot_boundary(modem::FT8_SLOT, &shutdown) {
             break;
         }
 
         let now = SystemTime::now();
-        let index = slot::slot_index_for_time(now, slot::FT8_SLOT);
-        let parity = slot::slot_parity_for_time(now, slot::FT8_SLOT);
+        let index = modem::slot_index_for_time(now, modem::FT8_SLOT);
+        let parity = modem::slot_parity_for_time(now, modem::FT8_SLOT);
         let prev_index = index.saturating_sub(1);
         let prev_parity = !parity;
 
@@ -210,8 +180,28 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         };
 
         if pcm.len() >= expected_len / 2 {
-            let results = decode::decode_ft8_slot(&mut decoder, &pcm);
+            let results = modem::decode_ft8_slot(&mut decoder, &pcm);
             qso.on_decode(&results, prev_parity, prev_index);
+            if config.behavior.auto_operator && qso.state_name() == "Idle" && !qso.is_manual_cq_active() {
+                let candidates = auto_reply::extract_cq_candidates(&results);
+                if !candidates.is_empty() {
+                    let worked_ctx = auto_reply::WorkedContext {
+                        calls: worked_set.clone(),
+                        grids: worked_grids.clone(),
+                        dxcc: worked_dxcc.clone(),
+                    };
+                    let outcome = auto_reply::evaluate(&config.auto_reply, &candidates, &worked_ctx);
+                    for scored in &outcome.ranked {
+                        let line = auto_reply::format_decision(scored);
+                        if let Err(e) = run_log_store.append_event(prev_index, "AUTO", &line) {
+                            eprintln!("run log write failed: {e}");
+                        }
+                    }
+                    if let Some(selected) = &outcome.selected {
+                        qso.start_manual_qso(selected.candidate.call.clone(), prev_parity, prev_index);
+                    }
+                }
+            }
             sync_cq_to_ui(&state, qso.is_manual_cq_active(), &mut last_sm_cq);
 
             if !results.is_empty() {
@@ -302,11 +292,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         };
         let mut cq_intent = pending.1;
         if let (Some((call, rx_slot)), _) = pending {
-            let rx_parity = slot::slot_parity_for_index(rx_slot);
+            let rx_parity = modem::slot_parity_for_index(rx_slot);
             qso.start_manual_qso(call, rx_parity, rx_slot);
             cq_intent = false;
         }
-        let manual_cq_slot_parity = config.qso.cq_slot == 1;
+        let manual_cq_slot_parity = config.behavior.cq_slot == 1;
         if cq_intent && !qso.is_manual_cq_active() {
             qso.start_manual_cq(manual_cq_slot_parity);
         } else if !cq_intent && qso.is_manual_cq_active() {
@@ -330,13 +320,13 @@ fn run_application() -> Result<(), Box<dyn Error>> {
                 mem_lines,
             );
             wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
-            play_transmit_message(&audio_io, &config, &text, &shutdown);
+            play_transmit_message(&audio_io, &rig, &config, &text, &shutdown);
             let _ = capture.take();
         }
 
         while let Some(done) = qso.take_completed() {
-            let (date, time) = qso_log::slot_to_adif_dt(done.start_slot);
-            let rec = qso_log::QsoRecord {
+            let (date, time) = logs::slot_to_adif_dt(done.start_slot);
+            let rec = logs::QsoRecord {
                 call: done.call.clone(),
                 gridsquare: done.grid.clone(),
                 mode: mode_for_adif.clone(),
@@ -411,7 +401,7 @@ fn wait_for_ui_render(
 
 /// Waits until the next UTC slot boundary, while allowing shutdown checks every 20ms.
 fn wait_until_next_slot_boundary(slot: Duration, shutdown: &Arc<AtomicBool>) -> bool {
-    let wait = slot::time_until_next_boundary(SystemTime::now(), slot);
+    let wait = modem::time_until_next_boundary(SystemTime::now(), slot);
     if wait.is_zero() {
         return !shutdown.load(Ordering::Relaxed);
     }
@@ -432,7 +422,7 @@ fn record_transmit_line(
     parity: bool,
     freq_hz: f32,
     text: &str,
-    run_log: &mut run_log::RunLog,
+    run_log: &mut logs::RunLog,
     right_lines: &mut VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)>,
     last_right_slot: &mut Option<u64>,
     state: &Arc<Mutex<ui::tui::UiState>>,
@@ -469,6 +459,7 @@ fn record_transmit_line(
 /// Synthesizes and plays a single outgoing FT8 message.
 fn play_transmit_message(
     audio_io: &audio::AudioIo,
+    rig: &engine::RigHandle,
     config: &config::Config,
     text: &str,
     shutdown: &Arc<AtomicBool>,
@@ -481,14 +472,18 @@ fn play_transmit_message(
         Some(m) => m,
         None => return,
     };
-    let pcm = signal::synthesize_ft8_audio(&msg77, &config.build.ft8);
-    let _ = audio_io.play_blocking(
+    let pcm = modem::synthesize_ft8_audio(&msg77, &config.tx);
+    if let Err(error) = engine::transmit_with_ptt(
+        rig,
+        audio_io,
         &pcm,
-        config.build.ft8.sample_rate,
-        config.device.audio.output.as_deref(),
-        Duration::from_secs(20),
-        Some(Arc::clone(shutdown)),
-    );
+        config.tx.sample_rate,
+        config.audio.soundcard_output.as_deref(),
+        &config.radio.ptt_method,
+        shutdown,
+    ) {
+        eprintln!("transmit failed: {error}");
+    }
 }
 
 /// Resamples PCM samples from one sample rate to another using linear interpolation.

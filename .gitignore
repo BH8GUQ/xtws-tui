@@ -4,7 +4,11 @@ logs/
 *.tmp
 *.swp
 *.swo
+*.gitignore
 .DS_Store
 .vscode/
 .idea/
+.cargo/
+# local runtime config and dev environment
+config/config.toml
 shell.nix
