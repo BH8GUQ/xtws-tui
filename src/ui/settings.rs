@@ -13,7 +13,7 @@ use ratatui::widgets::Paragraph;
 use std::io;
 use std::path::PathBuf;
 
-pub const CATEGORIES: [&str; 11] = [
+pub const CATEGORIES: [&str; 12] = [
     "Station",
     "Radio",
     "Audio",
@@ -24,6 +24,7 @@ pub const CATEGORIES: [&str; 11] = [
     "Auto reply",
     "Reporting",
     "Logging",
+    "LoTW",
     "UI",
 ];
 
@@ -81,7 +82,14 @@ pub enum Field {
     ColorNewDxcc,
     ColorWorking,
     ColorWorked,
-    Chinese,
+    Language,
+    LotwEnabled,
+    LotwUsername,
+    LotwPassword,
+    LotwStationLocation,
+    LotwTqslPath,
+    LotwAutoUpload,
+    LotwAutoDownload,
 }
 
 pub struct SettingsState {
@@ -156,6 +164,15 @@ impl SettingsState {
                 Field::AdifLogDir,
                 Field::AdifKeepDays,
             ],
+            10 => vec![
+                Field::LotwEnabled,
+                Field::LotwUsername,
+                Field::LotwPassword,
+                Field::LotwStationLocation,
+                Field::LotwTqslPath,
+                Field::LotwAutoUpload,
+                Field::LotwAutoDownload,
+            ],
             _ => vec![
                 Field::RefreshMs,
                 Field::LeftPercent,
@@ -168,7 +185,7 @@ impl SettingsState {
                 Field::ColorNewDxcc,
                 Field::ColorWorking,
                 Field::ColorWorked,
-                Field::Chinese,
+                Field::Language,
             ],
         }
     }
@@ -215,7 +232,7 @@ pub fn handle_key(
     key: KeyEvent,
 ) {
     let settings = &mut state.settings;
-    let zh_setting = settings.config.ui.chinese;
+    let zh_setting = settings.config.ui.is_chinese();
     if settings.editing.is_some() {
         match key.code {
             KeyCode::Esc => settings.editing = None,
@@ -267,6 +284,8 @@ pub fn handle_key(
                     if adjust(&mut settings.config, field, 1) {
                         settings.dirty = true;
                     }
+                } else if field == Field::LotwPassword {
+                    settings.editing = Some(settings.config.lotw.password.clone());
                 } else {
                     settings.editing = Some(value(&settings.config, field));
                 }
@@ -316,8 +335,16 @@ fn is_bool(field: Field) -> bool {
             | Field::ShowTx
             | Field::ShowEvt
             | Field::HideWorked
-            | Field::Chinese
+            | Field::LotwEnabled
+            | Field::LotwAutoUpload
+            | Field::LotwAutoDownload
     )
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
 }
 
 pub fn category_label(index: usize, zh: bool) -> &'static str {
@@ -332,6 +359,7 @@ pub fn category_label(index: usize, zh: bool) -> &'static str {
         7 => t(zh, "Auto reply", "自动应答"),
         8 => t(zh, "Reporting", "上报"),
         9 => t(zh, "Logging", "日志"),
+        10 => t(zh, "LoTW", "LoTW"),
         _ => t(zh, "UI", "界面"),
     }
 }
@@ -398,7 +426,14 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::ColorNewDxcc => t(zh, "Color new DXCC", "新 DXCC 颜色").into(),
         Field::ColorWorking => t(zh, "Color working", "通联中颜色").into(),
         Field::ColorWorked => t(zh, "Color worked", "已通联颜色").into(),
-        Field::Chinese => t(zh, "Chinese UI", "中文界面").into(),
+        Field::Language => t(zh, "Language", "语言").into(),
+        Field::LotwEnabled => t(zh, "LoTW enabled", "启用 LoTW").into(),
+        Field::LotwUsername => t(zh, "LoTW username", "LoTW 用户名").into(),
+        Field::LotwPassword => t(zh, "LoTW password", "LoTW 密码").into(),
+        Field::LotwStationLocation => t(zh, "TQSL location", "TQSL 站点位置").into(),
+        Field::LotwTqslPath => t(zh, "TQSL path", "TQSL 路径").into(),
+        Field::LotwAutoUpload => t(zh, "Auto upload", "自动上传").into(),
+        Field::LotwAutoDownload => t(zh, "Auto download", "自动下载").into(),
     }
 }
 
@@ -456,7 +491,14 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::ColorNewDxcc => config.ui.color_new_dxcc.clone(),
         Field::ColorWorking => config.ui.color_working.clone(),
         Field::ColorWorked => config.ui.color_worked.clone(),
-        Field::Chinese => config.ui.chinese.to_string(),
+        Field::Language => config.ui.language.clone(),
+        Field::LotwEnabled => config.lotw.enabled.to_string(),
+        Field::LotwUsername => config.lotw.username.clone(),
+        Field::LotwPassword => "******".to_string(),
+        Field::LotwStationLocation => config.lotw.station_location.clone(),
+        Field::LotwTqslPath => config.lotw.tqsl_path.clone(),
+        Field::LotwAutoUpload => config.lotw.auto_upload.to_string(),
+        Field::LotwAutoDownload => config.lotw.auto_download.to_string(),
     }
 }
 
@@ -587,7 +629,10 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::ShowTx => config.ui.show_tx = !config.ui.show_tx,
         Field::ShowEvt => config.ui.show_evt = !config.ui.show_evt,
         Field::HideWorked => config.ui.hide_worked = !config.ui.hide_worked,
-        Field::Chinese => config.ui.chinese = !config.ui.chinese,
+        Field::Language => config.ui.language = cycle(&config.ui.language, &["en", "zh"]),
+        Field::LotwEnabled => config.lotw.enabled = !config.lotw.enabled,
+        Field::LotwAutoUpload => config.lotw.auto_upload = !config.lotw.auto_upload,
+        Field::LotwAutoDownload => config.lotw.auto_download = !config.lotw.auto_download,
         _ => return false,
     }
     true
@@ -606,6 +651,17 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
             .map_err(|_| format!("invalid number: {value}"))
     };
     match field {
+        Field::Language => {
+            let next = trimmed.to_ascii_lowercase();
+            if next != "en" && next != "zh" {
+                return Err("language must be en or zh".into());
+            }
+            config.ui.language = next;
+        }
+        Field::LotwUsername => config.lotw.username = trimmed.to_string(),
+        Field::LotwPassword => config.lotw.password = trimmed.to_string(),
+        Field::LotwStationLocation => config.lotw.station_location = trimmed.to_string(),
+        Field::LotwTqslPath => config.lotw.tqsl_path = trimmed.to_string(),
         Field::Callsign => config.station.callsign = trimmed.to_ascii_uppercase(),
         Field::Grid => config.station.grid = trimmed.to_ascii_uppercase(),
         Field::Host => config.radio.network_host = trimmed.to_string(),
@@ -696,7 +752,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _ui_config: &UiC
 }
 
 fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let block = panel(t(zh, "SECTIONS", "配置分类"), Color::Cyan);
     let inner = block.inner(area);
     let start = state
@@ -730,7 +786,7 @@ fn draw_categories(frame: &mut Frame, area: Rect, state: &mut UiState) {
 }
 
 fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let title = format!(
         "{}  ({}: {})",
         category_label(state.settings.category, zh),
@@ -755,7 +811,9 @@ fn draw_fields(frame: &mut Frame, area: Rect, state: &mut UiState) {
                 (Some(buffer), true) => format!("{}_", buffer),
                 _ => value(&state.settings.config, *field),
             };
-            let text = format!(" {:<24} {}", label(*field, zh), shown);
+            let label_text = label(*field, zh);
+            let pad = 24usize.saturating_sub(display_width(&label_text));
+            let text = format!(" {label_text}{} {}", " ".repeat(pad), shown);
             if selected {
                 Line::from(Span::styled(
                     text,
@@ -819,13 +877,13 @@ mod tests {
     }
 
     #[test]
-    fn chinese_ui_defaults_off_and_toggles() {
+    fn language_defaults_to_en_and_cycles() {
         let mut config = Config::default();
-        assert!(!config.ui.chinese);
-        assert_eq!(value(&config, Field::Chinese), "false");
-        assert!(adjust(&mut config, Field::Chinese, 1));
-        assert!(config.ui.chinese);
-        assert_eq!(value(&config, Field::Chinese), "true");
+        assert_eq!(value(&config, Field::Language), "en");
+        assert!(!config.ui.is_chinese());
+        assert!(adjust(&mut config, Field::Language, 1));
+        assert_eq!(value(&config, Field::Language), "zh");
+        assert!(config.ui.is_chinese());
     }
 
     #[test]

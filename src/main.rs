@@ -3,8 +3,6 @@
 //! This module wires together configuration loading, audio capture/playback,
 //! decoding, QSO flow control, log persistence, and the TUI renderer.
 
-use mfsk_core::decoder::Decoder;
-use mfsk_core::ft8::Ft8;
 use mfsk_core::msg::wsjt77::pack77;
 use std::collections::{HashSet, VecDeque};
 use std::error::Error;
@@ -20,6 +18,7 @@ mod config;
 mod dxcc;
 mod engine;
 mod logs;
+mod lotw;
 mod modem;
 mod qso;
 mod rig;
@@ -124,14 +123,17 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         worked_dxcc.clone(),
     );
 
+    let protocol = config.frequency.protocol.clone();
+    let slot = modem::slot_for_protocol(&protocol);
+
     if let Some(ref manual) = config.test.manual_tx {
         let parts: Vec<&str> = manual.split_whitespace().collect();
         let msg77 = pack77(parts[0], parts[1], parts[2])
             .ok_or_else(|| format!("pack77 failed for '{}'", manual))?;
-        let pcm = modem::synthesize_ft8_audio(&msg77, &config.tx);
+        let pcm = modem::synthesize_for_protocol(&protocol, &msg77, &config.tx);
         let now = SystemTime::now();
-        let index = modem::slot_index_for_time(now, modem::FT8_SLOT);
-        let parity = modem::slot_parity_for_time(now, modem::FT8_SLOT);
+        let index = modem::slot_index_for_time(now, slot);
+        let parity = modem::slot_parity_for_time(now, slot);
         if let Ok(mut guard) = state.lock() {
             guard.tx_active = true;
         }
@@ -158,9 +160,9 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         )
         .map_err(|e| e.to_string())?;
 
-    let mut decoder = Decoder::<Ft8>::with_defaults();
+    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
     let target_rate = config.tx.sample_rate;
-    let expected_len = (modem::FT8_SLOT.as_secs_f64() * target_rate as f64) as usize;
+    let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
     let mem_lines = config.logging.run_memory_lines;
 
     let mut left_lines: VecDeque<(String, Option<ui::feed::DecodeTag>, Option<u64>)> =
@@ -171,7 +173,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
     let mut last_right_slot: Option<u64> = None;
     let mut last_sm_cq = false;
 
-    if !wait_until_next_slot_boundary(modem::FT8_SLOT, &shutdown) {
+    if !wait_until_next_slot_boundary(slot, &shutdown) {
         let _ = ui_thread.join();
         return Ok(());
     }
@@ -182,13 +184,13 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             break;
         }
 
-        if !wait_until_next_slot_boundary(modem::FT8_SLOT, &shutdown) {
+        if !wait_until_next_slot_boundary(slot, &shutdown) {
             break;
         }
 
         let now = SystemTime::now();
-        let index = modem::slot_index_for_time(now, modem::FT8_SLOT);
-        let parity = modem::slot_parity_for_time(now, modem::FT8_SLOT);
+        let index = modem::slot_index_for_time(now, slot);
+        let parity = modem::slot_parity_for_time(now, slot);
         let prev_index = index.saturating_sub(1);
         let prev_parity = !parity;
 
@@ -201,7 +203,7 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         };
 
         if pcm.len() >= expected_len / 2 {
-            let results = modem::decode_ft8_slot(&mut decoder, &pcm);
+            let results = decoder.decode(&pcm);
             qso.on_decode(&results, prev_parity, prev_index);
             if auto_mode_enabled(&state) && qso.state_name() == "Idle" && !qso.is_manual_cq_active()
             {
@@ -335,26 +337,32 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         sync_cq_to_ui(&state, qso.is_manual_cq_active(), &mut last_sm_cq);
 
         if let qso::Action::Transmit { text } = qso.next_action(parity) {
-            let _ = capture.take();
-            TxRecorder {
-                run_log: &mut run_log_store,
-                right_lines: &mut right_lines,
-                last_right_slot: &mut last_right_slot,
-                state: &state,
-                freq_mhz,
-                mode: &mode_for_ui,
-                mem_lines,
+            let (tx_enabled, tx_power) = state
+                .lock()
+                .map(|guard| (guard.tx_enabled, guard.tx_power_percent))
+                .unwrap_or((true, 50));
+            if tx_enabled {
+                let _ = capture.take();
+                TxRecorder {
+                    run_log: &mut run_log_store,
+                    right_lines: &mut right_lines,
+                    last_right_slot: &mut last_right_slot,
+                    state: &state,
+                    freq_mhz,
+                    mode: &mode_for_ui,
+                    mem_lines,
+                }
+                .record(index, parity, tx_audio_hz, &text);
+                if let Ok(mut guard) = state.lock() {
+                    guard.tx_active = true;
+                }
+                wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
+                play_transmit_message(&audio_io, &rig, &config, &text, tx_power, &shutdown);
+                if let Ok(mut guard) = state.lock() {
+                    guard.tx_active = false;
+                }
+                let _ = capture.take();
             }
-            .record(index, parity, tx_audio_hz, &text);
-            if let Ok(mut guard) = state.lock() {
-                guard.tx_active = true;
-            }
-            wait_for_ui_render(&state, Duration::from_millis(500), &shutdown);
-            play_transmit_message(&audio_io, &rig, &config, &text, &shutdown);
-            if let Ok(mut guard) = state.lock() {
-                guard.tx_active = false;
-            }
-            let _ = capture.take();
         }
 
         while let Some(done) = qso.take_completed() {
@@ -372,6 +380,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             };
             if let Err(e) = qso_log_store.append(&rec) {
                 eprintln!("qso log write failed: {e}");
+            } else {
+                spawn_lotw_after_qso(&config, &rec);
             }
             if let Err(e) = worked_calls_log.insert(&done.call) {
                 eprintln!("worked calls log write failed: {e}");
@@ -500,6 +510,7 @@ fn play_transmit_message(
     rig: &engine::RigHandle,
     config: &config::Config,
     text: &str,
+    power_percent: u8,
     shutdown: &Arc<AtomicBool>,
 ) {
     let p: Vec<&str> = text.split_whitespace().collect();
@@ -510,7 +521,9 @@ fn play_transmit_message(
         Some(m) => m,
         None => return,
     };
-    let pcm = modem::synthesize_ft8_audio(&msg77, &config.tx);
+    let mut tx_config = config.tx.clone();
+    tx_config.amplitude = ui::amplitude_for_percent(power_percent);
+    let pcm = modem::synthesize_for_protocol(&config.frequency.protocol, &msg77, &tx_config);
     if let Err(error) = engine::transmit_with_ptt(
         rig,
         audio_io,
@@ -522,6 +535,35 @@ fn play_transmit_message(
     ) {
         eprintln!("transmit failed: {error}");
     }
+}
+
+/// Uploads a freshly logged QSO to LoTW and/or downloads confirmations when enabled.
+fn spawn_lotw_after_qso(config: &config::Config, rec: &logs::QsoRecord) {
+    if !config.lotw.enabled || (!config.lotw.auto_upload && !config.lotw.auto_download) {
+        return;
+    }
+    let lotw_config = config.lotw.clone();
+    let adif_dir = PathBuf::from(&config.logging.adif_log_dir);
+    let qso_date = rec.qso_date.clone();
+    thread::spawn(move || {
+        if lotw_config.auto_upload {
+            let file = adif_dir.join(format!(
+                "qso-{}-{}-{}.adi",
+                qso_date.get(0..4).unwrap_or("0000"),
+                qso_date.get(4..6).unwrap_or("00"),
+                qso_date.get(6..8).unwrap_or("00")
+            ));
+            if let Err(error) = lotw::sign_and_upload(&lotw_config, &file) {
+                eprintln!("LoTW upload failed: {error}");
+            }
+        }
+        if lotw_config.auto_download {
+            let target = adif_dir.join("lotw-qsl.adi");
+            if let Err(error) = lotw::download_confirmed(&lotw_config, "1990-01-01", &target) {
+                eprintln!("LoTW download failed: {error}");
+            }
+        }
+    });
 }
 
 fn auto_mode_enabled(state: &Arc<Mutex<ui::UiState>>) -> bool {

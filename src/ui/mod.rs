@@ -83,6 +83,7 @@ pub struct HitRects {
     pub tx_list: Rect,
     pub rig_freq: Rect,
     pub rig_mode: Rect,
+    pub rig_power: Rect,
     pub settings_fields: Rect,
     pub settings_fields_start: usize,
     pub settings_categories: Rect,
@@ -103,6 +104,12 @@ pub struct UiState {
     pub pending: Option<(String, u64)>,
     pub pending_cq: bool,
     pub tx_active: bool,
+    pub tx_power_percent: u8,
+    pub tx_enabled: bool,
+    pub auto_seq: bool,
+    pub call_first: bool,
+    pub hold_tx_freq: bool,
+    pub tx_even: bool,
     pub render_gen: u64,
     pub rendered_gen: u64,
     pub should_quit: bool,
@@ -130,6 +137,12 @@ impl UiState {
             pending: None,
             pending_cq: false,
             tx_active: false,
+            tx_power_percent: amplitude_to_percent(config.tx.amplitude),
+            tx_enabled: true,
+            auto_seq: true,
+            call_first: false,
+            hold_tx_freq: false,
+            tx_even: config.behavior.cq_slot == 0,
             render_gen: 0,
             rendered_gen: 0,
             should_quit: false,
@@ -328,7 +341,7 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                 state.status_message = Some(format!(
                     "{} {call}",
                     t(
-                        state.settings.config.ui.chinese,
+                        state.settings.config.ui.is_chinese(),
                         "queued reply to",
                         "已排队回复"
                     )
@@ -355,12 +368,97 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
             state.rig.step_index = (state.rig.step_index + 1) % RIG_STEPS_HZ.len();
             state.status_message = Some(format!(
                 "{} {} Hz",
-                t(state.settings.config.ui.chinese, "tuning step", "调谐步进"),
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "tuning step",
+                    "调谐步进"
+                ),
                 state.rig.step_hz()
             ));
         }
         KeyCode::Char('f') => begin_frequency_input(state),
         KeyCode::Char('m') => cycle_rig_mode(state),
+        KeyCode::PageUp => adjust_tx_power(state, 5),
+        KeyCode::PageDown => adjust_tx_power(state, -5),
+        KeyCode::Char('t') => {
+            state.tx_enabled = !state.tx_enabled;
+            state.status_message = Some(
+                if state.tx_enabled {
+                    t(
+                        state.settings.config.ui.is_chinese(),
+                        "Tx enabled",
+                        "允许发射",
+                    )
+                } else {
+                    t(
+                        state.settings.config.ui.is_chinese(),
+                        "Tx halted",
+                        "发射已暂停",
+                    )
+                }
+                .to_string(),
+            );
+        }
+        KeyCode::Char('e') => {
+            state.auto_seq = !state.auto_seq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Auto Seq",
+                    "自动序列"
+                ),
+                if state.auto_seq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('r') => {
+            state.call_first = !state.call_first;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(state.settings.config.ui.is_chinese(), "Call 1st", "先答"),
+                if state.call_first {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('h') => {
+            state.hold_tx_freq = !state.hold_tx_freq;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Hold Tx Freq",
+                    "锁定发射频率"
+                ),
+                if state.hold_tx_freq {
+                    t(state.settings.config.ui.is_chinese(), "on", "开")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "off", "关")
+                }
+            ));
+        }
+        KeyCode::Char('o') => {
+            state.tx_even = !state.tx_even;
+            state.status_message = Some(format!(
+                "{} {}",
+                t(
+                    state.settings.config.ui.is_chinese(),
+                    "Tx parity",
+                    "发射时隙"
+                ),
+                if state.tx_even {
+                    t(state.settings.config.ui.is_chinese(), "even", "偶数")
+                } else {
+                    t(state.settings.config.ui.is_chinese(), "odd", "奇数")
+                }
+            ));
+        }
         KeyCode::Char(digit)
             if state.rig.input.is_some() && (digit.is_ascii_digit() || digit == '.') =>
         {
@@ -380,7 +478,11 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                     state.rig.pending_frequency_hz = Some(hz);
                     state.status_message = Some(format!(
                         "{} {:.4} MHz",
-                        t(state.settings.config.ui.chinese, "set rig to", "电台已切到"),
+                        t(
+                            state.settings.config.ui.is_chinese(),
+                            "set rig to",
+                            "电台已切到"
+                        ),
                         hz as f64 / 1e6
                     ));
                 }
@@ -388,7 +490,7 @@ fn dashboard_key(state: &mut UiState, key: KeyEvent) {
                     state.status_message = Some(format!(
                         "{} '{text}'",
                         t(
-                            state.settings.config.ui.chinese,
+                            state.settings.config.ui.is_chinese(),
                             "invalid frequency",
                             "无效频率"
                         )
@@ -428,7 +530,7 @@ pub fn begin_frequency_input(state: &mut UiState) {
         .map(|hz| format!("{:.4}", hz as f64 / 1e6))
         .unwrap_or_default();
     state.rig.input = Some(current);
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     state.status_message = Some(
         t(
             zh,
@@ -439,6 +541,14 @@ pub fn begin_frequency_input(state: &mut UiState) {
     );
 }
 
+pub fn amplitude_for_percent(percent: u8) -> i16 {
+    (100 + i32::from(percent.min(100)) * 299) as i16
+}
+
+pub fn amplitude_to_percent(amplitude: i16) -> u8 {
+    ((i32::from(amplitude).saturating_sub(100) / 299).clamp(0, 100)) as u8
+}
+
 pub fn parse_mhz(text: &str) -> Option<u64> {
     let value: f64 = text.trim().parse().ok()?;
     if !(0.1..=500.0).contains(&value) {
@@ -447,11 +557,25 @@ pub fn parse_mhz(text: &str) -> Option<u64> {
     Some((value * 1_000_000.0).round() as u64)
 }
 
+fn adjust_tx_power(state: &mut UiState, delta: i16) {
+    let next = (i16::from(state.tx_power_percent) + delta).clamp(0, 100) as u8;
+    state.tx_power_percent = next;
+    state.status_message = Some(format!(
+        "{} {}%",
+        t(
+            state.settings.config.ui.is_chinese(),
+            "Tx power",
+            "发射功率"
+        ),
+        next
+    ));
+}
+
 fn step_rig_frequency(state: &mut UiState, direction: i64) {
     let Some(current) = state.rig.frequency_hz else {
         state.status_message = Some(
             t(
-                state.settings.config.ui.chinese,
+                state.settings.config.ui.is_chinese(),
                 "rig frequency unknown",
                 "未知电台频率",
             )
@@ -476,7 +600,11 @@ pub fn cycle_rig_mode(state: &mut UiState) {
     state.rig.pending_mode = Some(next.into());
     state.status_message = Some(format!(
         "{} {next}",
-        t(state.settings.config.ui.chinese, "rig mode", "电台模式")
+        t(
+            state.settings.config.ui.is_chinese(),
+            "rig mode",
+            "电台模式"
+        )
     ));
 }
 
@@ -513,15 +641,25 @@ fn draw(
     draw_footer(frame, chunks[4], state);
 }
 
-const SLOT_SECONDS: u64 = 15;
-
 fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let elapsed_ms = (now.as_millis() as u64) % (SLOT_SECONDS * 1000);
-    let ratio = (elapsed_ms as f64 / (SLOT_SECONDS * 1000) as f64).clamp(0.0, 1.0);
-    let zh = state.settings.config.ui.chinese;
+    let slot_seconds = if state
+        .settings
+        .config
+        .frequency
+        .protocol
+        .eq_ignore_ascii_case("FT4")
+    {
+        7.5
+    } else {
+        15.0
+    };
+    let slot_ms = (slot_seconds * 1000.0) as u64;
+    let elapsed_ms = (now.as_millis() as u64) % slot_ms;
+    let ratio = (elapsed_ms as f64 / slot_ms as f64).clamp(0.0, 1.0);
+    let zh = state.settings.config.ui.is_chinese();
     let (label, color) = if state.tx_active {
         (t(zh, "TX", "发射"), Color::Yellow)
     } else {
@@ -532,7 +670,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
         .border_style(Style::default().fg(color));
     let inner = block.inner(area);
     let suffix = format!(
-        " {label} {:>4.1}s/{SLOT_SECONDS}s ",
+        " {label} {:>4.1}s/{slot_seconds:.1}s ",
         elapsed_ms as f64 / 1000.0
     );
     let blocks_width = (inner.width as usize).saturating_sub(suffix.chars().count());
@@ -555,7 +693,7 @@ fn draw_slot_progress(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
 }
 
 fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let nav = [
         (t(zh, "F1 Dashboard", "F1 仪表盘"), Screen::Dashboard),
         (t(zh, "F2 Settings", "F2 设置"), Screen::Settings),
@@ -586,6 +724,8 @@ fn draw_toolbar(frame: &mut ratatui::Frame, area: Rect, state: &UiState) {
             t(zh, "s Step", "s 步进"),
             t(zh, "f MHz", "f 频率"),
             t(zh, "m Mode", "m 模式"),
+            t(zh, "t TxEn", "t 发射开关"),
+            t(zh, "PgUp/Dn Pwr", "PgUp/Dn 功率"),
             t(zh, "q Quit", "q 退出"),
         ],
         Screen::Settings => vec![
@@ -629,7 +769,7 @@ fn draw_header(
             None => format!("{:.3} MHz", feed.freq_mhz),
         },
     };
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let rig_state = if state.rig.connected {
         t(zh, "RIG OK", "电台正常")
     } else {

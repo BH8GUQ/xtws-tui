@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
+    pub lotw: LotwConfig,
+    #[serde(default)]
     pub test: TestConfig,
 }
 
@@ -205,8 +207,50 @@ pub struct UiConfig {
     pub color_worked: String,
     #[serde(default = "default_ui_color_rx_to_me")]
     pub color_rx_to_me: String,
-    #[serde(default = "default_ui_chinese")]
-    pub chinese: bool,
+    #[serde(default = "default_ui_language")]
+    pub language: String,
+}
+
+impl UiConfig {
+    pub fn is_chinese(&self) -> bool {
+        self.language.eq_ignore_ascii_case("zh")
+    }
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct LotwConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub station_location: String,
+    #[serde(default = "default_lotw_tqsl_path")]
+    pub tqsl_path: String,
+    #[serde(default)]
+    pub auto_upload: bool,
+    #[serde(default)]
+    pub auto_download: bool,
+}
+
+impl Default for LotwConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            username: String::new(),
+            password: String::new(),
+            station_location: String::new(),
+            tqsl_path: default_lotw_tqsl_path(),
+            auto_upload: false,
+            auto_download: false,
+        }
+    }
+}
+
+fn default_lotw_tqsl_path() -> String {
+    "tqsl".into()
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -376,8 +420,8 @@ fn default_ui_color_worked() -> String {
 fn default_ui_color_rx_to_me() -> String {
     "darkgray".into()
 }
-fn default_ui_chinese() -> bool {
-    false
+fn default_ui_language() -> String {
+    "en".into()
 }
 
 impl Default for StationConfig {
@@ -498,7 +542,7 @@ impl Default for UiConfig {
             color_working: default_ui_color_working(),
             color_worked: default_ui_color_worked(),
             color_rx_to_me: default_ui_color_rx_to_me(),
-            chinese: default_ui_chinese(),
+            language: default_ui_language(),
         }
     }
 }
@@ -683,6 +727,9 @@ fn validate_paths(reporting: &ReportingConfig, logging: &LoggingConfig) -> Confi
 fn validate_ui(ui: &UiConfig) -> ConfigResult<()> {
     if ui.refresh_ms == 0 || ui.left_percent == 0 || ui.left_percent >= 100 {
         return Err("ui.refresh_ms must be > 0 and left_percent in 1..99".into());
+    }
+    if !matches!(ui.language.as_str(), "en" | "zh") {
+        return Err(format!("ui.language must be 'en' or 'zh', got {}", ui.language).into());
     }
     for color in [
         &ui.color_new_call,
@@ -879,6 +926,7 @@ impl ConfigFile {
         write_reporting(&mut document, &config.reporting);
         write_logging(&mut document, &config.logging);
         write_ui(&mut document, &config.ui);
+        write_lotw(&mut document, &config.lotw);
         write_test(&mut document, &config.test);
         fs::write(&self.path, document.to_string())?;
         Ok(())
@@ -1057,7 +1105,18 @@ fn write_ui(document: &mut DocumentMut, ui: &UiConfig) {
     set_str(table, "color_working", &ui.color_working);
     set_str(table, "color_worked", &ui.color_worked);
     set_str(table, "color_rx_to_me", &ui.color_rx_to_me);
-    set_bool(table, "chinese", ui.chinese);
+    set_str(table, "language", &ui.language);
+}
+
+fn write_lotw(document: &mut DocumentMut, lotw: &LotwConfig) {
+    let table = section(document, "lotw");
+    set_bool(table, "enabled", lotw.enabled);
+    set_str(table, "username", &lotw.username);
+    set_str(table, "password", &lotw.password);
+    set_str(table, "station_location", &lotw.station_location);
+    set_str(table, "tqsl_path", &lotw.tqsl_path);
+    set_bool(table, "auto_upload", lotw.auto_upload);
+    set_bool(table, "auto_download", lotw.auto_download);
 }
 
 fn write_test(document: &mut DocumentMut, test: &TestConfig) {

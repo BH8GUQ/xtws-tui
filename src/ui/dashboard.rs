@@ -27,8 +27,8 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
     let right_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(11),
-            Constraint::Length(7),
+            Constraint::Length(10),
+            Constraint::Length(8),
             Constraint::Min(3),
         ])
         .split(columns[1]);
@@ -38,7 +38,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiCo
 }
 
 fn draw_rx(frame: &mut Frame, area: Rect, state: &mut UiState, ui_config: &UiConfig) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Left;
     let title = format!(
         "{} {}   {} {}",
@@ -128,7 +128,7 @@ pub fn tx_slot_messages(state: &UiState) -> Vec<(String, String)> {
 }
 
 fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let focused = state.focus == Focus::Right;
     let title = if focused {
         t(zh, "▶ DX Call / TX Messages", "▶ DX 呼号 / 发送消息")
@@ -228,7 +228,7 @@ fn draw_tx(frame: &mut Frame, area: Rect, state: &mut UiState) {
 
 fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
     let connected = state.rig.connected;
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let block = panel(
         t(zh, "Radio / Frequency", "电台 / 频率"),
         if connected { Color::Green } else { Color::Red },
@@ -291,14 +291,8 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
             ),
             Span::styled(error, Style::default().fg(Color::Red)),
         ]),
-        Line::from(Span::styled(
-            t(
-                zh,
-                " +/- tune   s step   f MHz   m mode",
-                " +/- 调谐   s 步进   f 频率   m 模式",
-            ),
-            Style::default().fg(Color::DarkGray),
-        )),
+        power_line(zh, state.tx_power_percent),
+        flags_line(zh, state),
     ];
     state.hit_rects.rig_freq = Rect {
         x: inner.x,
@@ -312,12 +306,90 @@ fn draw_rig(frame: &mut Frame, area: Rect, state: &mut UiState) {
         width: inner.width,
         height: 1,
     };
+    state.hit_rects.rig_power = Rect {
+        x: inner.x,
+        y: inner.y + 3,
+        width: inner.width,
+        height: 1,
+    };
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn power_line(zh: bool, percent: u8) -> Line<'static> {
+    const WIDTH: usize = 14;
+    let filled = ((usize::from(percent.min(100)) * WIDTH) as f64 / 100.0).round() as usize;
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(WIDTH - filled));
+    let color = if percent > 80 {
+        Color::Red
+    } else if percent > 40 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    Line::from(vec![
+        Span::styled(
+            format!(" {}: ", t(zh, "Pwr", "功率")),
+            Style::default().fg(Color::DarkGray),
+        ),
+        Span::styled(bar, Style::default().fg(color)),
+        Span::styled(
+            format!(" {percent:>3}%  "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            t(zh, "(PgUp/PgDn, click)", "(PgUp/PgDn，点击)"),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ])
+}
+
+fn flags_line(zh: bool, state: &UiState) -> Line<'static> {
+    let on = |flag: bool| {
+        if flag {
+            t(zh, "ON", "开")
+        } else {
+            t(zh, "OFF", "关")
+        }
+    };
+    Line::from(vec![
+        Span::styled(
+            format!(" {}:{} ", t(zh, "TxEn", "发射"), on(state.tx_enabled)),
+            Style::default().fg(if state.tx_enabled {
+                Color::Green
+            } else {
+                Color::Red
+            }),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "AutoSeq", "自动序列"), on(state.auto_seq)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "Call1st", "先答"), on(state.call_first)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(" {}:{} ", t(zh, "HoldTx", "锁频"), on(state.hold_tx_freq)),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!(
+                " {}:{}",
+                t(zh, "Tx", "时隙"),
+                if state.tx_even {
+                    t(zh, "EVEN", "偶数")
+                } else {
+                    t(zh, "ODD", "奇数")
+                }
+            ),
+            Style::default().fg(Color::Cyan),
+        ),
+    ])
+}
+
 fn draw_qso_messages(frame: &mut Frame, area: Rect, state: &UiState) {
-    let zh = state.settings.config.ui.chinese;
+    let zh = state.settings.config.ui.is_chinese();
     let block = panel(
         t(zh, "QSO Messages  TX / RX", "通联消息  发 / 收"),
         Color::Cyan,
@@ -378,13 +450,27 @@ pub fn handle_mouse(state: &mut UiState, column: u16, row: u16) {
         state.focus = Focus::Right;
         state.status_message = Some(format!(
             "{} TX{}",
-            t(state.settings.config.ui.chinese, "selected", "已选择"),
+            t(state.settings.config.ui.is_chinese(), "selected", "已选择"),
             slot + 1
         ));
         return;
     }
     if in_rect(hits.rig_freq, column, row) {
         begin_frequency_input(state);
+        return;
+    }
+    if in_rect(hits.rig_power, column, row) {
+        let offset = (column - hits.rig_power.x) as usize;
+        let percent = (offset * 100 / usize::from(hits.rig_power.width.max(1))).min(100) as u8;
+        state.tx_power_percent = percent;
+        state.status_message = Some(format!(
+            "{} {percent}%",
+            t(
+                state.settings.config.ui.is_chinese(),
+                "Tx power",
+                "发射功率"
+            )
+        ));
         return;
     }
     if in_rect(hits.rig_mode, column, row) {
