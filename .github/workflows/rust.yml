@@ -24,3 +24,20 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+
+  performance:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install ALSA development headers
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+    - name: Build release binary and WAV generator
+      run: |
+        cargo build --release
+        cargo build --release --example wav_gen
+
+    - name: Run end-to-end performance check on compiled binary
+      run: python3 perf/e2e.py target/release/xtws-tui target/release/examples/wav_gen

@@ -51,6 +51,17 @@ fn config_path() -> PathBuf {
 /// Program entry point.
 pub fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args.iter().position(|arg| arg == "--wav") {
+        let Some(path) = args.get(position + 1) else {
+            eprintln!("--wav requires a WAV file path");
+            std::process::exit(2);
+        };
+        if let Err(error) = run_wav(path) {
+            eprintln!("wav decode failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let headless = args.iter().any(|arg| arg == "--no-tui")
         || !std::io::IsTerminal::is_terminal(&std::io::stdout());
     let result = if headless {
@@ -62,6 +73,95 @@ pub fn main() {
         eprintln!("fatal: {e}");
         std::process::exit(1);
     }
+}
+
+/// Decodes one 12 kHz audio slot from a PCM WAV file and exits.
+fn run_wav(path: &str) -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    let config_file = config::ConfigFile::new(config_path());
+    let config = config_file.load()?;
+    let protocol = config.frequency.protocol.clone();
+    let slot = modem::slot_for_protocol(&protocol);
+    let target_rate = 12_000u32;
+    let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
+    let (rate, raw) = read_wav(path)?;
+    let mut pcm = if rate != target_rate {
+        resample_pcm_linear(raw, rate, target_rate)
+    } else {
+        raw
+    };
+    if pcm.len() > expected_len {
+        pcm.truncate(expected_len);
+    }
+    if pcm.len() < expected_len * 3 / 4 {
+        return Err(format!("WAV is shorter than 3/4 of a {protocol} slot").into());
+    }
+    condition_pcm(&mut pcm);
+    let mut decoder =
+        modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
+    let results = decoder.decode(&pcm);
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for row in results {
+        writeln!(
+            out,
+            "{:+.0}\t{:.1}\t{:+.2}\t{}",
+            row.snr_db, row.freq_hz, row.dt_sec, row.text
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads a 16-bit mono/stereo PCM WAV file; stereo is averaged to mono.
+fn read_wav(path: &str) -> Result<(u32, Vec<i16>), Box<dyn Error>> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".into());
+    }
+    let mut rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits = 0u16;
+    let mut data: Option<&[u8]> = None;
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into()?) as usize;
+        let start = offset + 8;
+        let end = start.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && end - start >= 16 {
+            let fmt = &bytes[start..end];
+            if u16::from_le_bytes([fmt[0], fmt[1]]) != 1 {
+                return Err("only PCM WAV is supported".into());
+            }
+            channels = u16::from_le_bytes([fmt[2], fmt[3]]);
+            rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+            bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+        } else if id == b"data" {
+            data = Some(&bytes[start..end]);
+        }
+        offset = start.saturating_add(size).saturating_add(size % 2);
+    }
+    if bits != 16 || rate == 0 || !(channels == 1 || channels == 2) {
+        return Err("need 16-bit mono/stereo PCM WAV".into());
+    }
+    let data = data.ok_or("WAV has no data chunk")?;
+    let samples: Vec<i16> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect();
+    let mono = if channels == 2 {
+        samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| ((i32::from(pair[0]) + i32::from(pair[1])) / 2) as i16)
+            .collect()
+    } else {
+        samples
+    };
+    Ok((rate, mono))
 }
 
 /// Plain-text decode mode (`--no-tui` or piped stdout): one decoded message per line.
@@ -86,7 +186,8 @@ fn run_headless() -> Result<(), Box<dyn Error>> {
     let capture = audio_io
         .start_capture(target_rate, input_name)
         .map_err(|e| e.to_string())?;
-    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
+    let mut decoder =
+        modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
     let shutdown = Arc::new(AtomicBool::new(false));
     if !wait_until_next_slot_boundary(slot, &shutdown) {
         return Ok(());
@@ -292,7 +393,8 @@ fn run_application() -> Result<(), Box<dyn Error>> {
         )
         .map_err(|e| e.to_string())?;
 
-    let mut decoder = modem::SlotDecoder::for_protocol(&protocol);
+    let mut decoder =
+        modem::SlotDecoder::for_protocol_with_priority(&protocol, &config.decode.priority);
     // Decoder defaults in mfsk_core expect 12 kHz audio regardless of TX soundcard rate.
     let target_rate = 12_000u32;
     let expected_len = (slot.as_secs_f64() * target_rate as f64) as usize;
@@ -478,6 +580,11 @@ fn run_application() -> Result<(), Box<dyn Error>> {
             skip_decode_slot = None;
         }
         if !tx_slot_was_ours && pcm.len() >= expected_len * 3 / 4 {
+            let priority = match state.lock() {
+                Ok(guard) => guard.settings.config.decode.priority.clone(),
+                Err(_) => break,
+            };
+            decoder.set_priority(&priority);
             let results = decoder.decode(&pcm);
             qso.on_decode(&results, prev_parity, prev_index);
             if !auto_mode_enabled(&state) && qso.state_name() == "CQ" && !qso.is_manual_cq_active()

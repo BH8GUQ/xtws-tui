@@ -55,6 +55,7 @@ pub enum Field {
     DialMhz,
     LowFreqHz,
     HighFreqHz,
+    DecodePriority,
     SampleRate,
     TxOffsetHz,
     Amplitude,
@@ -147,7 +148,7 @@ impl SettingsState {
                 Field::SoundcardOutput,
             ],
             3 => vec![Field::Protocol, Field::DialMhz],
-            4 => vec![Field::LowFreqHz, Field::HighFreqHz],
+            4 => vec![Field::LowFreqHz, Field::HighFreqHz, Field::DecodePriority],
             5 => vec![
                 Field::TxPower,
                 Field::SampleRate,
@@ -403,6 +404,7 @@ fn is_enum(field: Field) -> bool {
             | Field::SplitOperation
             | Field::Backend
             | Field::Protocol
+            | Field::DecodePriority
             | Field::Language
             | Field::CqSlot
     )
@@ -511,6 +513,7 @@ pub fn label(field: Field, zh: bool) -> String {
         Field::DialMhz => t(zh, "Dial frequency MHz", "表盘频率 MHz").into(),
         Field::LowFreqHz => t(zh, "Decode low Hz", "解码低端 Hz").into(),
         Field::HighFreqHz => t(zh, "Decode high Hz", "解码高端 Hz").into(),
+        Field::DecodePriority => t(zh, "Decode priority", "解码优先级").into(),
         Field::SampleRate => t(zh, "TX sample rate", "发射采样率").into(),
         Field::TxOffsetHz => t(zh, "TX offset Hz", "发射偏移 Hz").into(),
         Field::Amplitude => t(zh, "TX amplitude", "发射幅度").into(),
@@ -636,6 +639,7 @@ pub fn value(config: &Config, field: Field) -> String {
         Field::DialMhz => format!("{:.4}", config.frequency.dial_mhz),
         Field::LowFreqHz => format!("{:.0}", config.decode.low_freq_hz),
         Field::HighFreqHz => format!("{:.0}", config.decode.high_freq_hz),
+        Field::DecodePriority => config.decode.priority.clone(),
         Field::SampleRate => config.tx.sample_rate.to_string(),
         Field::TxOffsetHz => format!("{:.0}", config.tx.tx_offset_hz),
         Field::Amplitude => config.tx.amplitude.to_string(),
@@ -803,6 +807,10 @@ fn adjust(config: &mut Config, field: Field, direction: i64) -> bool {
         Field::HighFreqHz => {
             config.decode.high_freq_hz =
                 (config.decode.high_freq_hz + direction as f32 * 10.0).max(0.0)
+        }
+        Field::DecodePriority => {
+            config.decode.priority =
+                cycle(&config.decode.priority, &["speed", "balanced", "accuracy"])
         }
         Field::SampleRate => {
             config.tx.sample_rate =
@@ -987,6 +995,7 @@ pub fn set_text(config: &mut Config, field: Field, text: &str) -> Result<(), Str
         }
         Field::LowFreqHz => config.decode.low_freq_hz = parse_f32(trimmed)?,
         Field::HighFreqHz => config.decode.high_freq_hz = parse_f32(trimmed)?,
+        Field::DecodePriority => config.decode.priority = trimmed.to_ascii_lowercase(),
         Field::SampleRate => {
             config.tx.sample_rate = trimmed.parse().map_err(|_| "invalid rate".to_string())?
         }

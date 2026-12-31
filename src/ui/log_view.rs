@@ -1,7 +1,7 @@
 //! QSO log viewer: completed contacts from the ADIF log directory.
 
 use super::{Screen, UiState, panel, t};
-use crate::config::Config;
+use crate::config::{Config, LotwConfig};
 use crate::lotw;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -31,6 +31,8 @@ pub struct LogViewState {
     pub last_error: Option<String>,
     last_meta: Option<(PathBuf, u64, Option<SystemTime>)>,
     initialized: bool,
+    lotw_key: Option<String>,
+    lotw_status: Option<lotw::LotwStatus>,
 }
 
 impl LogViewState {
@@ -49,6 +51,33 @@ impl LogViewState {
             last_error: None,
             last_meta: None,
             initialized: false,
+            lotw_key: None,
+            lotw_status: None,
+        }
+    }
+
+    /// Returns the LoTW readiness label, re-running `tqsl -v` only when the
+    /// relevant configuration changes instead of on every UI frame.
+    fn lotw_label(&mut self, config: LotwConfig, zh: bool) -> String {
+        let key = format!(
+            "{}|{}|{}|{}",
+            config.enabled, config.username, config.station_location, config.tqsl_path
+        );
+        if self.lotw_key.as_deref() != Some(key.as_str()) || self.lotw_status.is_none() {
+            self.lotw_status = Some(lotw::status(&config));
+            self.lotw_key = Some(key);
+        }
+        let status = self.lotw_status.as_ref().expect("lotw status cached");
+        if config.enabled && status.configured && status.tqsl_available {
+            t(zh, "LoTW ready", "LoTW 就绪").to_string()
+        } else if !config.enabled {
+            t(zh, "LoTW off", "LoTW 关闭").to_string()
+        } else {
+            format!(
+                "{} ({})",
+                t(zh, "LoTW not ready", "LoTW 未就绪"),
+                status.tqsl_path
+            )
         }
     }
 
@@ -393,7 +422,9 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut UiState, _config: &Config
     draw_log_lines(frame, rows[1], state, zh);
 }
 
-fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
+fn draw_toolbar(frame: &mut Frame, area: Rect, state: &mut UiState, zh: bool) {
+    let lotw_config = state.settings.config.lotw.clone();
+    let lotw_label = state.logs.lotw_label(lotw_config, zh);
     let logs = &state.logs;
     let file_name = logs
         .files
@@ -415,21 +446,6 @@ fn draw_toolbar(frame: &mut Frame, area: Rect, state: &UiState, zh: bool) {
     );
     let block = panel(&title, super::theme::global().primary);
     let inner = block.inner(area);
-    let lotw_status = lotw::status(&state.settings.config.lotw);
-    let lotw_label = if state.settings.config.lotw.enabled
-        && lotw_status.configured
-        && lotw_status.tqsl_available
-    {
-        t(zh, "LoTW ready", "LoTW 就绪").to_string()
-    } else if !state.settings.config.lotw.enabled {
-        t(zh, "LoTW off", "LoTW 关闭").to_string()
-    } else {
-        format!(
-            "{} ({})",
-            t(zh, "LoTW not ready", "LoTW 未就绪"),
-            lotw_status.tqsl_path
-        )
-    };
     let summary = format!(
         " {} {}   {}   {}   {}   {}",
         logs.filtered_lines().len(),

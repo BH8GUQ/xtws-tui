@@ -49,6 +49,8 @@ backend = "auto"
 # Decoded audio passband edges, Hz.
 low_freq_hz = 100.0
 high_freq_hz = 3000.0
+# Decode priority: "speed" (fastest, fewer weak decodes), "balanced", or "accuracy" (deepest).
+priority = "accuracy"
 
 [tx]
 sample_rate = 12000

@@ -1,5 +1,5 @@
 use crate::config;
-use mfsk_core::decoder::{Decoder, SlotInput};
+use mfsk_core::decoder::{Decoder, Depth, SlotInput};
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft4::Ft4;
 use mfsk_core::ft8::Ft8;
@@ -40,6 +40,25 @@ impl SlotDecoder {
             Self::Ft4(Decoder::<Ft4>::with_defaults())
         } else {
             Self::Ft8(Decoder::<Ft8>::with_defaults())
+        }
+    }
+
+    pub fn for_protocol_with_priority(protocol: &str, priority: &str) -> Self {
+        let mut decoder = Self::for_protocol(protocol);
+        decoder.set_priority(priority);
+        decoder
+    }
+
+    /// Applies the configured speed/accuracy trade-off without resetting state.
+    pub fn set_priority(&mut self, priority: &str) {
+        let depth = match priority {
+            "speed" => Depth::Fast,
+            "balanced" => Depth::Normal,
+            _ => Depth::Deep,
+        };
+        match self {
+            Self::Ft8(decoder) => decoder.params_mut().depth = depth,
+            Self::Ft4(decoder) => decoder.params_mut().depth = depth,
         }
     }
 
@@ -171,5 +190,20 @@ mod tests {
             t0 + Duration::from_millis(7500),
             FT4_SLOT
         ));
+    }
+
+    #[test]
+    fn decode_priority_maps_to_decoder_depth() {
+        for (priority, expected) in [
+            ("speed", Depth::Fast),
+            ("balanced", Depth::Normal),
+            ("accuracy", Depth::Deep),
+        ] {
+            let decoder = SlotDecoder::for_protocol_with_priority("FT8", priority);
+            match decoder {
+                SlotDecoder::Ft8(inner) => assert_eq!(inner.params().depth, expected),
+                SlotDecoder::Ft4(_) => panic!("expected FT8 decoder"),
+            }
+        }
     }
 }
